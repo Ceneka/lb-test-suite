@@ -207,6 +207,9 @@ scenario catalog with P0/P1/P2 ids).
 
 ### Known LazyBackup bugs (skipped tests)
 
+Full list with causes, fixes and behaviours that need a decision:
+[KNOWN_ISSUES.md](./KNOWN_ISSUES.md).
+
 Tests marked `test.skip` with a `// LB-BUG:` comment assert the correct
 behaviour and should be re-enabled once the bug is fixed:
 
