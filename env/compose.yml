@@ -183,6 +183,53 @@ services:
       MINIO_ROOT_USER: lbtadmin
       MINIO_ROOT_PASSWORD: lbtadminsecret
 
+  # ---- Webhook receiver ------------------------------------------------------
+  # Records every HTTP request as JSON lines in /tmp/webhook/requests.jsonl
+  # (method, path, query, headers, body) and answers 200. Tests read the log
+  # with `execInService('webhook', 'cat /tmp/webhook/requests.jsonl')` and use
+  # the container IPv4 as the webhook URL host: LazyBackup's webhook guard
+  # rejects plain-http DNS names (only literal LAN IPs/loopback pass).
+  # Runs on the same image as lb (Bun is already there; no extra pull/disk).
+  webhook:
+    image: ${LBT_IMAGE:-lbt-lazybackup:dev}
+    restart: "no"
+    entrypoint:
+      - /usr/local/bin/bun
+      - -e
+      - |
+        const fs = require('node:fs');
+        const dir = '/tmp/webhook';
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(dir + '/requests.jsonl', '');
+        let seq = 0;
+        Bun.serve({
+          port: 8080,
+          hostname: '0.0.0.0',
+          async fetch(req) {
+            const url = new URL(req.url);
+            if (url.pathname === '/health') return new Response('ok');
+            const body = await req.text();
+            const record = {
+              n: ++seq,
+              method: req.method,
+              path: url.pathname,
+              query: url.search,
+              headers: Object.fromEntries(req.headers),
+              body,
+            };
+            fs.appendFileSync(dir + '/requests.jsonl', JSON.stringify(record) + '\n');
+            return new Response('ok');
+          },
+        });
+        console.log('webhook receiver listening on 8080');
+    command: []
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/health || exit 1"]
+      interval: 3s
+      timeout: 3s
+      start_period: 3s
+      retries: 30
+
   # ---- Databases ------------------------------------------------------------
   postgres:
     image: postgres:16-alpine

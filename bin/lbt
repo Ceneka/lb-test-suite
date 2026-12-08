@@ -106,7 +106,7 @@ cmd_down() {
 }
 
 cmd_test() {
-  bun test "$@"
+  bun test --timeout 300000 "$@"
 }
 
 cmd_all() {

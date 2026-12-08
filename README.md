@@ -62,7 +62,8 @@ Keep the environment after `all` fails with `LBT_KEEP=1 bin/lbt all`.
 |---|---|---|
 | `LB_SOURCE` | `/home/cnk/L/lazybackup` | Local git checkout **or** a git URL |
 | `LB_REF` | *(empty)* | Branch/tag/sha for URL sources (ignored for local paths) |
-| `LBT_IMAGE` | *(empty)* | Skip the build and use this image (e.g. `ghcr.io/ceneka/lazybackup:latest`) |
+| `LBT_IMAGE` | *(empty)* | Skip the build and use this image as-is (it must already contain the docker CLI and DB clients) |
+| `LBT_BASE_IMAGE` | *(empty)* | Skip the source build and layer the test tools onto a published image (e.g. `ghcr.io/ceneka/lazybackup:latest`) |
 | `LBT_PROJECT` | `lbt` | Compose project name; gives each environment its own containers, network and volumes |
 | `LBT_PASSWORD` | `lbt-test-password-123` | App password the tests set/log in with |
 | `LBT_KEEP` | `0` | `1` keeps the environment after `bin/lbt all` |
@@ -183,10 +184,66 @@ the failure message.
 
 ## Scenarios
 
-| File | Covers |
+Every scenario drives LazyBackup only through its HTTP API, then checks the
+**content** that came back: full manifests (path, type, mode, size, sha256,
+symlink target), database checksums over ordered queries, git refs + `git fsck`,
+age headers and out-of-band decryption. A full run is ~93 tests in 4–6 minutes.
+
+| Files | Group | Covers |
+|---|---|---|
+| `00`, `10` | core | smoke (auth, SSH, S3), local→local path, versioned restore of an old run |
+| `11`–`17` | local semantics | version retention, `--link-dest` hard links, age-based file retention, restore of old versions / onto the original path, API guards (409/400, forbidden restore targets, PUT merge), pre-backup commands (ok + abort) |
+| `20`–`26` | server paths | server→local, local→server (+ restore pulled from the SSH destination), server→server direct (ephemeral key cleaned up) and relay, excludes, `deleteExtraneous`, restore retarget to another host, password-only servers |
+| `30`–`36` | S3 | local↔S3, server↔S3, S3→S3, encrypted archive to S3, unchanged-upload skip, versioning + retention on S3, S3 outage and recovery |
+| `40`–`45` | Docker + databases | volumes on a server and on this host (new volume + in place), missing volume must fail without being created, Postgres / MariaDB / MySQL native dumps, `docker exec` dumps + db-hints, SQLite, `database/test` |
+| `50`–`53` | git / crypto / instance | git mirror refs, encryption + key rotation + recovery recipient (decrypted outside LB), instance meta-backup unpacked by hand, disaster recovery from S3 with an exported vault |
+| `60`–`64` | Bro Space | pairing, mailbox staging → ACK, ciphertext on the friend, recall restore (202 → 200), supersede/versioning + remote pruning, unchanged skip, owner controls, instance archive to a peer, recovery kit |
+| `70`–`74` | auth / notify | session, CSRF, 415, logout; API tokens (`read_only`, `remote_exec`, `authorize_keys`); failure webhook + success ping (receiver service `webhook`); authorize-key with a real SSH login; MCP `tools/list` per permission |
+
+Group helpers live in `src/lib/<group>.ts`. Background research used to write
+the scenarios: `docs/api-contracts.md` (exact payloads, verified against the
+Zod schemas) and `docs/runtime-requirements.md` (runtime tools, guards and the
+scenario catalog with P0/P1/P2 ids).
+
+### Known LazyBackup bugs (skipped tests)
+
+Tests marked `test.skip` with a `// LB-BUG:` comment assert the correct
+behaviour and should be re-enabled once the bug is fixed:
+
+| Test | Bug |
 |---|---|
-| `tests/00-smoke.test.ts` | `/api/health`, first-run password setup, real login round-trip, 401 without cookie, SSH key + `root` key auth Test connection, `lbt` password-only Test connection, MinIO S3 Test |
-| `tests/10-path-local.test.ts` | Local→local path backup/restore manifest equality; versioned runs (v1, mutate, v2, restore **v1** after v2 and prove it is still v1, then restore v2); restore refuses without `confirm:true` |
+| `16-api-guards` | Local destination uniqueness does not collapse `.`/`..` (`/backups/x` and `/backups/./x` both accepted and write into the same folder) |
+| `42-db-postgres`, `43-db-mariadb` (local source) | Native dumps from **this host** hang forever: `pipeDumpToGzip` attaches the write stream `finish` listener after the children exit |
+| `52-instance` | Instance meta-backups cannot be downloaded (`/api/history/:id/download` → 400) |
+| `64-bro-instance-recovery` | Not a bug: a full recovery-kit rebuild needs the rebuilt instance to answer on the same URL (`http://lb:3000`) |
+
+## GitHub Actions
+
+`.github/workflows/e2e.yml` runs fetch → build → up → test → logs → down on
+`ubuntu-latest`, uploads `artifacts/` (JUnit report, compose logs, the tested
+revision) and publishes a check. Triggers: manual dispatch (repo, ref,
+published image, test filter), `workflow_call`, `repository_dispatch`
+(`lazybackup-e2e`) and nightly against `main`.
+
+From the LazyBackup repo:
+
+```yaml
+# .github/workflows/e2e.yml in Ceneka/lazybackup
+name: E2E
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [labeled, synchronize]
+jobs:
+  e2e:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'e2e')
+    uses: Ceneka/lb-test-suite/.github/workflows/e2e.yml@main
+    with:
+      lazybackup_ref: ${{ github.event.pull_request.head.sha || github.sha }}
+    permissions:
+      contents: read
+      checks: write
+```
 
 ## Adding a scenario
 
