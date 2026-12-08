@@ -1,0 +1,15 @@
+{
+  "name": "lb-test-suite",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "End-to-end test harness for LazyBackup: builds the app, runs a real Docker environment, and verifies backups/restores against real services.",
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.2.0",
+    "typescript": "^5.9.0"
+  }
+}

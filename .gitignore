@@ -1,0 +1,14 @@
+# Fetched LazyBackup snapshot + build notes
+.work/
+
+# Generated SSH keypair for the test SSH servers
+env/keys/
+
+# Bun
+node_modules/
+
+# Restored artifacts / test output
+artifacts/
+
+# Local env overrides
+.env.local

@@ -1,0 +1,247 @@
+# Isolated LazyBackup E2E environment.
+#
+# Project name comes from LBT_PROJECT (default `lbt`), so several environments
+# can run side by side: LBT_PROJECT=lbt2 bin/lbt up.
+# Only the two LazyBackup instances publish ports, on 127.0.0.1 with ephemeral
+# host ports. Everything else is reachable only on the internal network.
+name: ${LBT_PROJECT:-lbt}
+
+x-lb-env: &lb-env
+  DATABASE_URL: file:/app/data/data.db
+  HOSTNAME: "0.0.0.0"
+  BACKUP_STORAGE_PATH: /backups
+  # Test-only relaxations, all verified against src/lib/backup/local-paths.ts,
+  # src/lib/s3/endpoint.ts, src/lib/bro/addresses.ts and .env.example.
+  ALLOW_ARBITRARY_LOCAL_PATHS: "true"
+  ALLOW_PRIVATE_S3_ENDPOINTS: "true"
+  ALLOW_PRIVATE_PEER_URLS: "true"
+  ALLOW_LAN_WEBHOOKS: "true"
+  # LazyBackup invokes the `docker` CLI for local volume/DB work; point it at
+  # the in-network dind (never the host socket). The image built by
+  # scripts/build.sh includes the CLI.
+  DOCKER_HOST: tcp://dind:2375
+
+x-lb-service: &lb-service
+  image: ${LBT_IMAGE:-lbt-lazybackup:dev}
+  restart: "no"
+  environment: *lb-env
+  depends_on:
+    dind:
+      condition: service_healthy
+    minio:
+      condition: service_healthy
+  healthcheck:
+    test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3000/api/health || exit 1"]
+    interval: 5s
+    timeout: 5s
+    start_period: 60s
+    retries: 30
+  ports:
+    # Host port 0 = ephemeral; discovered with `docker compose port`.
+    - "127.0.0.1:0:3000"
+
+services:
+  # ---- LazyBackup hosts ------------------------------------------------------
+  lb:
+    <<: *lb-service
+    networks:
+      - default
+      - frontend
+    volumes:
+      - lb-data:/app/data
+      - lb-backups:/backups
+      - lb-src:/data
+      # Shared Docker tmp: LazyBackup passes host tmp paths to `docker run -v`
+      # while the daemon (dind) resolves them in its own mount namespace.
+      - docker-tmp:/tmp
+
+  lb-peer:
+    <<: *lb-service
+    networks:
+      - default
+      - frontend
+    volumes:
+      - peer-data:/app/data
+      - peer-backups:/backups
+      - peer-src:/data
+      - docker-tmp:/tmp
+
+  # ---- SSH endpoints ---------------------------------------------------------
+  ssh-a:
+    image: lbt-sshd:dev
+    build: ./images/sshd
+    restart: "no"
+    volumes:
+      - ./keys/id_ed25519.pub:/authorized_keys/id_ed25519.pub:ro
+      - ssh-a-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 22 || exit 1"]
+      interval: 3s
+      timeout: 3s
+      start_period: 3s
+      retries: 30
+
+  ssh-b:
+    image: lbt-sshd:dev
+    build: ./images/sshd
+    restart: "no"
+    volumes:
+      - ./keys/id_ed25519.pub:/authorized_keys/id_ed25519.pub:ro
+      - ssh-b-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 22 || exit 1"]
+      interval: 3s
+      timeout: 3s
+      start_period: 3s
+      retries: 30
+
+  # SSH endpoint that can drive the in-network dind. The entrypoint installs a
+  # `docker` wrapper exporting DOCKER_HOST, so non-login commands see it.
+  ssh-docker:
+    image: lbt-sshd:dev
+    build: ./images/sshd
+    restart: "no"
+    environment:
+      DOCKER_HOST: tcp://dind:2375
+    volumes:
+      - ./keys/id_ed25519.pub:/authorized_keys/id_ed25519.pub:ro
+      - ssh-docker-data:/data
+      # Same named volume as dind's /tmp: paths created here are what the
+      # daemon sees for `docker run -v <tmp>:/to`.
+      - docker-tmp:/tmp
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 22 || exit 1"]
+      interval: 3s
+      timeout: 3s
+      start_period: 3s
+      retries: 30
+
+  # ---- Docker daemon for "local"/remote Docker scenarios ---------------------
+  # Privileged, no TLS, internal network only. TCP 2375 is what the CLI uses
+  # (DOCKER_HOST); the host Docker socket is never mounted.
+  dind:
+    image: docker:27-dind
+    restart: "no"
+    privileged: true
+    command:
+      - dockerd
+      - --host=unix:///var/run/docker.sock
+      - --host=tcp://0.0.0.0:2375
+      - --tls=false
+    environment:
+      DOCKER_TLS_CERTDIR: ""
+    volumes:
+      - dind-data:/var/lib/docker
+      # Shared with lb and ssh-docker so `docker run -v /tmp/...` bind mounts
+      # resolve to the same directory the CLI/tooling created.
+      - docker-tmp:/tmp
+    networks:
+      - default
+      - egress
+    healthcheck:
+      test: ["CMD-SHELL", "docker -H tcp://127.0.0.1:2375 info >/dev/null 2>&1 || exit 1"]
+      interval: 3s
+      timeout: 5s
+      start_period: 10s
+      retries: 40
+
+  # ---- S3 (MinIO) -----------------------------------------------------------
+  # MinIO removed the community images from Docker Hub/Quay in 2025; Bitnami's
+  # archived mirror still publishes the same server + client images. Keep the
+  # Bitnami data path and non-root user (1001).
+  minio:
+    image: bitnamilegacy/minio:2025.5.24-debian-12-r5
+    restart: "no"
+    command: server /bitnami/minio/data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: lbtadmin
+      MINIO_ROOT_PASSWORD: lbtadminsecret
+    volumes:
+      - minio-data:/bitnami/minio/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9000/minio/health/live || exit 1"]
+      interval: 3s
+      timeout: 5s
+      start_period: 5s
+      retries: 40
+
+  minio-init:
+    image: bitnamilegacy/minio-client:2025.5.21-debian-12-r4
+    restart: "no"
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        mc alias set lbt http://minio:9000 "$${MINIO_ROOT_USER}" "$${MINIO_ROOT_PASSWORD}"
+        mc mb --ignore-existing lbt/lbt-src lbt/lbt-dst
+        echo "minio buckets ready"
+    environment:
+      MINIO_ROOT_USER: lbtadmin
+      MINIO_ROOT_PASSWORD: lbtadminsecret
+
+  # ---- Databases ------------------------------------------------------------
+  postgres:
+    image: postgres:16-alpine
+    restart: "no"
+    environment:
+      POSTGRES_USER: lbt
+      POSTGRES_PASSWORD: lbtpass
+      POSTGRES_DB: lbtdb
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./seed/postgres.sql:/docker-entrypoint-initdb.d/01-seed.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lbt -d lbtdb"]
+      interval: 3s
+      timeout: 5s
+      start_period: 10s
+      retries: 40
+
+  mariadb:
+    image: mariadb:11
+    restart: "no"
+    environment:
+      MARIADB_ROOT_PASSWORD: rootpass
+      MARIADB_DATABASE: lbtdb
+      MARIADB_USER: lbt
+      MARIADB_PASSWORD: lbtpass
+    volumes:
+      - mariadb-data:/var/lib/mysql
+      - ./seed/mariadb.sql:/docker-entrypoint-initdb.d/01-seed.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mariadb-admin ping -h 127.0.0.1 -u root -prootpass --silent"]
+      interval: 3s
+      timeout: 5s
+      start_period: 15s
+      retries: 40
+
+networks:
+  # Compose's implicit network is the isolated test LAN. Published ports are
+  # impossible on an `internal` network, so lb/lb-peer are also attached to
+  # `frontend`, a plain bridge used only for 127.0.0.1 port publishing.
+  default:
+    internal: true
+  frontend:
+  # Only dind joins this network: it needs to pull helper images (e.g. alpine
+  # for volume packing) at test time. No other service is reachable from it.
+  egress:
+
+volumes:
+  lb-data:
+  lb-backups:
+  lb-src:
+  peer-data:
+  peer-backups:
+  peer-src:
+  ssh-a-data:
+  ssh-b-data:
+  ssh-docker-data:
+  dind-data:
+  docker-tmp:
+  minio-data:
+  postgres-data:
+  mariadb-data:

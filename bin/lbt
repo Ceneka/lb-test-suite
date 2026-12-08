@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# lbt — LazyBackup end-to-end test suite CLI.
+#
+#   bin/lbt fetch            snapshot the LazyBackup source into .work/lazybackup
+#   bin/lbt build            build the runner image (or accept LBT_IMAGE)
+#   bin/lbt up               generate keys, start compose, wait until healthy
+#   bin/lbt down             stop the environment and remove its volumes
+#   bin/lbt test [args...]   run `bun test` (args are forwarded)
+#   bin/lbt all [args...]    fetch + build + up + test + down
+#   bin/lbt logs [svc...]    follow compose logs
+#   bin/lbt ps               compose ps
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+PROJECT="${LBT_PROJECT:-lbt}"
+COMPOSE_FILE="$ROOT/env/compose.yml"
+
+compose() {
+  docker compose -f "$COMPOSE_FILE" -p "$PROJECT" "$@"
+}
+
+usage() {
+  sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+ensure_keys() {
+  mkdir -p "$ROOT/env/keys"
+  if [ ! -f "$ROOT/env/keys/id_ed25519" ]; then
+    echo "[lbt] generating test SSH keypair in env/keys/"
+    ssh-keygen -q -t ed25519 -N '' -C 'lbt-test-key' -f "$ROOT/env/keys/id_ed25519"
+    chmod 600 "$ROOT/env/keys/id_ed25519"
+  fi
+  chmod 644 "$ROOT/env/keys/id_ed25519.pub"
+}
+
+# Host-side port of a published container port, or empty.
+published_port() {
+  local service="$1" container_port="$2" raw
+  raw="$(compose port "$service" "$container_port" 2>/dev/null || true)"
+  # 127.0.0.1:32768 (also handles [::1]:32768)
+  raw="${raw##*:}"
+  printf '%s' "${raw//$'\r'/}"
+}
+
+wait_lb() {
+  local deadline=$((SECONDS + 180)) port
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    port="$(published_port lb 3000)"
+    if [ -n "$port" ] && curl -fsS "http://127.0.0.1:${port}/api/health" >/dev/null 2>&1; then
+      echo "[lbt] lb healthy on 127.0.0.1:${port}"
+      return 0
+    fi
+    sleep 1
+  done
+  echo "[lbt] ERROR: lb did not become healthy" >&2
+  compose ps >&2 || true
+  compose logs --tail=150 lb >&2 || true
+  return 1
+}
+
+# Wait until a container is healthy/running, or (for one-shot init services)
+# exited with code 0.
+wait_container() {
+  local service="$1" timeout="${2:-180}" deadline=$((SECONDS + ${2:-180})) id status code
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    id="$(compose ps -aq "$service" 2>/dev/null || true)"
+    if [ -n "$id" ]; then
+      status="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$id" 2>/dev/null || true)"
+      case "$status" in
+        healthy|running) return 0 ;;
+        exited)
+          code="$(docker inspect -f '{{.State.ExitCode}}' "$id" 2>/dev/null || echo 1)"
+          if [ "$code" = "0" ]; then return 0; fi
+          echo "[lbt] ERROR: $service exited with code $code" >&2
+          compose logs --tail=100 "$service" >&2 || true
+          return 1
+          ;;
+      esac
+    fi
+    sleep 1
+  done
+  echo "[lbt] ERROR: $service not healthy after ${timeout}s (last: ${status:-missing})" >&2
+  compose logs --tail=100 "$service" >&2 || true
+  return 1
+}
+
+cmd_up() {
+  ensure_keys
+  echo "[lbt] starting compose project '$PROJECT'"
+  compose up -d --remove-orphans
+  # LazyBackup itself gates everything else in practice; wait on it first.
+  wait_lb
+  for svc in dind ssh-a ssh-b ssh-docker minio postgres mariadb; do
+    wait_container "$svc" 180
+  done
+  # mc seed runs after minio is healthy and must finish successfully.
+  wait_container minio-init 120
+  echo "[lbt] environment ready (project: $PROJECT)"
+}
+
+cmd_down() {
+  echo "[lbt] stopping compose project '$PROJECT' and removing its volumes"
+  compose down -v --remove-orphans --timeout 20
+}
+
+cmd_test() {
+  bun test "$@"
+}
+
+cmd_all() {
+  local cleanup=1
+  if [ "${LBT_KEEP:-0}" = "1" ]; then cleanup=0; fi
+  if [ "$cleanup" = "1" ]; then
+    trap 'cmd_down || true' EXIT
+  fi
+  bash "$ROOT/scripts/fetch.sh"
+  bash "$ROOT/scripts/build.sh"
+  cmd_up
+  cmd_test "$@"
+  # The EXIT trap performs `down -v` even when the tests fail.
+}
+
+case "${1:-}" in
+  fetch)  shift; bash "$ROOT/scripts/fetch.sh" "$@" ;;
+  build)  shift; bash "$ROOT/scripts/build.sh" "$@" ;;
+  up)     shift; cmd_up "$@" ;;
+  down)   shift; cmd_down "$@" ;;
+  test)   shift; cmd_test "$@" ;;
+  all)    shift; cmd_all "$@" ;;
+  logs)
+    shift
+    if [ "$#" -gt 0 ]; then
+      compose logs -f --tail=200 "$@"
+    else
+      compose logs -f --tail=200
+    fi
+    ;;
+  ps)     shift; compose ps "$@" ;;
+  -h|--help|help|'') usage ;;
+  *)
+    echo "lbt: unknown command '$1'" >&2
+    usage >&2
+    exit 2
+    ;;
+esac
