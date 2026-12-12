@@ -267,6 +267,23 @@ describe('71 API tokens', () => {
   test('plain Bearer token: writes, but no preBackupCommands and no exec', async () => {
     const token = plainToken.token;
 
+    // Since 0.8 a token without remote_exec may not back up local paths
+    // outside BACKUP_STORAGE_PATH (they could hold the instance's own secrets).
+    const outsideStorage = await bearerRequest<{ error?: string }>(
+      lb.baseUrl,
+      token,
+      'POST',
+      '/api/backups',
+      localPathBackupInput({
+        name: `tok-plain-outside-${suffix}`,
+        sourcePath: `/data/tok-plain-src-${suffix}`,
+        destinationPath: `/backups/tok-plain-outside-dst-${suffix}`,
+      })
+    );
+    expect(outsideStorage.status).toBe(403);
+    expect(outsideStorage.data.error).toContain('remote_exec');
+    expect(outsideStorage.data.error).toContain('BACKUP_STORAGE_PATH');
+
     const withoutCommands = await bearerRequest<{ id: string }>(
       lb.baseUrl,
       token,
@@ -274,7 +291,7 @@ describe('71 API tokens', () => {
       '/api/backups',
       localPathBackupInput({
         name: `tok-plain-cfg-${suffix}`,
-        sourcePath: `/data/tok-plain-src-${suffix}`,
+        sourcePath: `/backups/tok-plain-src-${suffix}`,
         destinationPath: `/backups/tok-plain-dst-${suffix}`,
       })
     );
@@ -289,7 +306,7 @@ describe('71 API tokens', () => {
       '/api/backups',
       localPathBackupInput({
         name: `tok-plain-pre-${suffix}`,
-        sourcePath: `/data/tok-plain-pre-src-${suffix}`,
+        sourcePath: `/backups/tok-plain-pre-src-${suffix}`,
         destinationPath: `/backups/tok-plain-pre-dst-${suffix}`,
         preBackupCommands: 'echo should-not-run',
       })
