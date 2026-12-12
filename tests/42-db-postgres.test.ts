@@ -231,16 +231,10 @@ UPDATE items SET label = 'mutated' WHERE id = 1;`,
     TEST_TIMEOUT_MS
   );
 
-  // LB-BUG: local native database dumps hang forever in pipeDumpToGzip
-  // (src/lib/database/index.ts:837-841). The `out` write stream can emit
-  // 'finish' during `await Promise.all([waitChild(dump), waitChild(gzip)])`;
-  // the listener is attached afterwards, so the promise never resolves and the
-  // run stays `running` (no error, no artifact). Repro: a config with
-  // sourceKind=local, sourceType=database, dbClient=native (postgres/mysql/
-  // mariadb) + `POST /run`; the .sql.gz appears in /tmp/lazybackup-db-* but the
-  // run never finishes. Standalone repro in the report. Server-native and
-  // docker-client dumps are unaffected (they gzip in a shell).
-  test.skip(
+  // Re-enabled after the B1 fix (KNOWN_ISSUES.md): the local native dump no
+  // longer hangs, because `pipeDumpToGzip` observes the write stream before
+  // waiting on the children.
+  test(
     'PostgreSQL native dump/restore from the LazyBackup host (local source)',
     async () => {
       const id = idSuffix();

@@ -5,25 +5,31 @@ LazyBackup issues found by this suite. Verified against
 the LazyBackup repo.
 
 - **Bugs** have a skipped test (`test.skip` + `// LB-BUG:`) that asserts the
-  correct behaviour. Re-enable it when the fix lands.
+  correct behaviour while the bug is open. Re-enable it when the fix lands.
+  Fixed bugs stay listed with a `— FIXED` heading for the record.
 - **Needs attention** items work as coded, but the behaviour is surprising or
   risky enough to need a decision. Tests assert today's behaviour, so a
   change in LazyBackup means updating them.
 
 ## Bugs
 
-### B1. Native database dumps from this host hang forever
+### B1. Native database dumps from this host hang forever — FIXED
 
+- **Status:** fixed in `b745d98` (v0.8). `pipeDumpToGzip` now creates the
+  write-stream `finished()` promise before awaiting the dump/gzip children, so
+  a `'finish'` that already fired is not missed. The local Postgres and MariaDB
+  cases in `tests/42-db-postgres.test.ts` / `tests/43-db-mariadb.test.ts` are
+  re-enabled and pass (verified against `dd992e5`, 2026-12-12).
 - **Severity:** high. A scheduled backup silently never finishes.
 - **Scope:** `sourceKind=local` + `sourceType=database` + `dbClient=native`
   for Postgres, MySQL and MariaDB. SQLite, server sources and `docker exec`
   are not affected, because they gzip in the shell.
-- **What happens:** the run stays `running` forever with no error and no
-  artifact. The `.sql.gz` is left in `/tmp/lazybackup-db-*` and never reaches
+- **What happened:** the run stayed `running` forever with no error and no
+  artifact. The `.sql.gz` was left in `/tmp/lazybackup-db-*` and never reached
   the destination.
-- **Cause:** `src/lib/database/index.ts:836-841` (`pipeDumpToGzip`) awaits both
-  children first and only then attaches `out.on('finish')`. When the write
-  stream has already finished by then, the promise never resolves.
+- **Cause:** `src/lib/database/index.ts:836-841` (`pipeDumpToGzip`) awaited both
+  children first and only then attached `out.on('finish')`. When the write
+  stream had already finished by then, the promise never resolved.
 - **Fix:** create the `finish` promise before `Promise.all`, or use
   `stream/promises` (`pipeline` / `finished`).
 - **Minimal repro:** with Bun 1.4.4 this hangs within a few iterations.

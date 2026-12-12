@@ -231,12 +231,10 @@ UPDATE items SET label = 'mutated' WHERE id = 1;`
     TEST_TIMEOUT_MS
   );
 
-  // LB-BUG: local native dumps (postgres/mysql/mariadb) hang forever in
-  // pipeDumpToGzip — src/lib/database/index.ts:837-841 attaches the
-  // `out.on('finish')` listener after the stream may already be finished, so
-  // the promise never resolves and the run stays `running` without an artifact.
-  // Server-native and docker-client dumps gzip in a shell and are unaffected.
-  test.skip(
+  // Re-enabled after the B1 fix (KNOWN_ISSUES.md): the local native dump no
+  // longer hangs, because `pipeDumpToGzip` observes the write stream before
+  // waiting on the children.
+  test(
     'mariadb native dump/restore from the LazyBackup host (local source)',
     async () => {
       const id = idSuffix();
