@@ -229,15 +229,15 @@ describe('71 API tokens', () => {
     expect(s3Test.status).toBe(200);
     expect(s3Test.data.success).toBe(true);
 
-    // AGENTS.md/permissions.ts say these are POST exceptions, but the routes
-    // only export GET: the request falls through to Next's 405.
+    // permissions.ts allows these as POST exceptions. The server route accepts
+    // POST since lazybackup#69; the S3 route still only exports GET (405).
     const postServerTest = await bearerRequest(
       lb.baseUrl,
       token,
       'POST',
       `/api/servers/${serverId}/test`
     );
-    expect(postServerTest.status).toBe(405);
+    expect(postServerTest.status).toBe(200);
     const postS3Test = await bearerRequest(
       lb.baseUrl,
       token,

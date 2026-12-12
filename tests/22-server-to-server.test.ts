@@ -143,7 +143,7 @@ describe('22 path server to server', () => {
       if (run.status !== 'success') throw failed(`run ${run.id} failed`, run);
 
       const log = run.logOutput ?? '';
-      expect(log).toContain('Transfer mode: ephemeral (direct source→dest)');
+      expect(log).toMatch(/Transfer mode: (?:ephemeral \(direct source→dest\)|direct)/);
       expect(log).not.toContain('Transfer mode: relay');
       expect(log).toContain('Number of files:');
 
@@ -201,8 +201,8 @@ describe('22 path server to server', () => {
       if (run.status !== 'success') throw failed(`run ${run.id} failed`, run);
 
       const log = run.logOutput ?? '';
-      expect(log).toContain('Transfer mode: relay (via LazyBackup host)');
-      expect(log).not.toContain('Transfer mode: ephemeral');
+      expect(log).toMatch(/Transfer mode: relay/);
+      expect(log).not.toMatch(/Transfer mode: (?:ephemeral|direct)/);
 
       expect(artifactPathOf(run)).toBe(destinationPath);
       const landed = await manifest(SERVICES.sshB, destinationPath);

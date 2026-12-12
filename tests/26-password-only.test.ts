@@ -3,22 +3,14 @@
  *
  * Contract checked here:
  * - Test connection works for `lbt`/`lbtpass` (password auth).
- * - A path backup that would rsync/scp through that endpoint is rejected at
- *   save time with 400 and a message that points at the missing key.
- * - Database dumps are NOT pre-validated (they connect over password auth), so
- *   the config saves and the run fails at artifact materialization with the
- *   explicit "SSH key authentication" message, leaving no artifact.
+ * - Since v0.7.0 any backup that transfers through a password-only server
+ *   (path source or destination, database/volume source) is rejected at save
+ *   time with 400 and a message pointing at "Switch to SSH key".
  */
 import { beforeAll, describe, expect, test } from 'bun:test';
 import { SERVICES, SSH } from '../src/lib/env';
 import { LbClient } from '../src/lib/lb';
-import {
-  pathBackupInput,
-  RUN_TIMEOUT_MS,
-  TEST_TIMEOUT_MS,
-  uniqueSuffix,
-  waitForRunOutcome,
-} from '../src/lib/server-paths';
+import { pathBackupInput, TEST_TIMEOUT_MS, uniqueSuffix } from '../src/lib/server-paths';
 
 let lb: LbClient;
 let passwordServerId: string;
@@ -71,9 +63,9 @@ describe('26 password-only endpoints', () => {
       );
       expect(toPasswordServer.status).toBe(400);
       const destError = errorOf(toPasswordServer.data);
-      expect(destError).toContain('Path transfers need an SSH key');
-      expect(destError).toContain('Password auth still works');
-      expect(destError).toContain('Test connection');
+      expect(destError).toContain('uses password login');
+      expect(destError).toContain('need key authentication');
+      expect(destError).toContain('Switch to SSH key');
 
       const fromPasswordServer = await lb.post<{ error?: string }>(
         '/api/backups',
@@ -89,50 +81,52 @@ describe('26 password-only endpoints', () => {
       );
       expect(fromPasswordServer.status).toBe(400);
       const sourceError = errorOf(fromPasswordServer.data);
-      expect(sourceError).toContain('Path transfers need an SSH key');
-      expect(sourceError).toContain('Password auth still works');
+      expect(sourceError).toContain('uses password login');
+      expect(sourceError).toContain('Switch to SSH key');
     },
     TEST_TIMEOUT_MS
   );
 
   test(
-    'a database dump on a password-only source saves, then fails with a clear key message',
+    'a database dump on a password-only source is rejected at save time',
     async () => {
       const id = uniqueSuffix();
-      const destinationPath = `/backups/pw-db-${id}`;
+      const name = `pw-db-${id}`;
 
-      // No `assertTransferServersHaveKeys` for database sources: the dump
-      // itself only needs a shell, which password auth provides.
-      const config = await lb.createBackup({
-        name: `pw-db-${id}`,
-        sourceKind: 'server',
-        serverId: passwordServerId,
-        sourceType: 'database',
-        dbEngine: 'postgres',
-        dbClient: 'native',
-        dbHost: SERVICES.postgres,
-        dbPort: 5432,
-        dbUser: 'lbt',
-        dbPassword: 'lbtpass',
-        sourcePath: 'lbtdb',
-        destinationKind: 'local',
-        destinationPath,
-        schedule: '0 3 * * *',
-        enabled: false,
-        enableEncryption: false,
-        enableVersioning: false,
-        enableFileRetention: false,
-      });
-      expect(typeof config.id).toBe('string');
+      // The dump streams over SSH to this host, so the source needs a key
+      // (assertTransferServersHaveKeys covers database sources since v0.7.0).
+      const res = await lb.post<{ error?: string }>(
+        '/api/backups',
+        {
+          name,
+          sourceKind: 'server',
+          serverId: passwordServerId,
+          sourceType: 'database',
+          dbEngine: 'postgres',
+          dbClient: 'native',
+          dbHost: SERVICES.postgres,
+          dbPort: 5432,
+          dbUser: 'lbt',
+          dbPassword: 'lbtpass',
+          sourcePath: 'lbtdb',
+          destinationKind: 'local',
+          destinationPath: `/backups/pw-db-${id}`,
+          schedule: '0 3 * * *',
+          enabled: false,
+          enableEncryption: false,
+          enableVersioning: false,
+          enableFileRetention: false,
+        },
+        { allowError: true }
+      );
+      expect(res.status).toBe(400);
+      const message = errorOf(res.data);
+      expect(message).toContain('uses password login');
+      expect(message).toContain('Switch to SSH key');
 
-      const historyId = await lb.runBackup(config.id);
-      const run = await waitForRunOutcome(lb, historyId, RUN_TIMEOUT_MS);
-
-      expect(run.status).toBe('failed');
-      const message = String(run.errorMessage ?? '');
-      expect(message).toContain('Host-side rsync/scp requires SSH key authentication');
-      expect(message).toContain('password-only');
-      expect(run.artifactPath ?? null).toBeNull();
+      // Nothing was stored.
+      const backups = await lb.get<Array<{ name: string }>>('/api/backups');
+      expect(backups.data.some((b) => b.name === name)).toBe(false);
     },
     TEST_TIMEOUT_MS
   );
