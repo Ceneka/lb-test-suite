@@ -111,6 +111,10 @@ Endpoints/credentials are exposed from `src/lib/env.ts` (`SERVICES`, `SSH`,
 hostname **from LazyBackup's point of view**. Tests use `127.0.0.1:<published>`
 to reach the API.
 
+Both LazyBackup services run with `DISABLE_UPDATE_CHECK=true`, so the suite
+never contacts GitHub; `/api/version`, Status and `/api/metrics` expose the
+deterministic opt-out state (`tests/93-update-check.test.ts`).
+
 ### Why a derived image?
 
 The repo's `runner` target does not include the Docker CLI or database dump
@@ -187,8 +191,8 @@ the failure message.
 Every scenario drives LazyBackup only through its HTTP API, then checks the
 **content** that came back: full manifests (path, type, mode, size, sha256,
 symlink target), database checksums over ordered queries, git refs + `git fsck`,
-age headers and out-of-band decryption. A full run is 119 tests in ~10 minutes
-(118 pass, 1 skipped: the recovery-kit case that needs a fixed instance URL).
+age headers and out-of-band decryption. A full run is 131 tests in ~11 minutes
+(130 pass, 1 skipped: the recovery-kit case that needs a fixed instance URL).
 
 | Files | Group | Covers |
 |---|---|---|
@@ -201,6 +205,7 @@ age headers and out-of-band decryption. A full run is 119 tests in ~10 minutes
 | `60`–`64` | Bro Space | pairing, mailbox staging → ACK, ciphertext on the friend, recall restore (202 → 200), supersede/versioning + remote pruning, unchanged skip, owner controls, instance archive to a peer, recovery kit |
 | `70`–`74` | auth / notify | session, CSRF, 415, logout; API tokens (`read_only`, `remote_exec`, `authorize_keys`); failure webhook + success ping (receiver service `webhook`); authorize-key with a real SSH login; MCP `tools/list` per permission |
 | `80`–`90` | v0.8 features | archive integrity checks (streaming self-test, S3 checksum + size, remote sha256), Prometheus `/api/metrics` with a `read_only` token, per-backup bandwidth limit, smart (GFS) version retention, linked copies (trigger, restore, API rules), cancel + run time limit, restore records, superseded artifacts, instance passphrase at save time, Postgres in-place restore, ops surface (settings validation, status queue/disk, maintenance pass) |
+| `91`–`93` | v0.8 lifecycle / preview / update | post-backup and on-failure commands (documented `LB_*` environment, failing hook keeps the run successful, cancel skips on-failure, `remote_exec` required to set them), retention preview (count/GFS/off overrides, invalid 400, read-only GET, S3 listing, a run matching the predicted deletion set), update-check surface with `DISABLE_UPDATE_CHECK` (version/status/metrics, session-only) |
 
 Group helpers live in `src/lib/<group>.ts`. Background research used to write
 the scenarios: `docs/api-contracts.md` (exact payloads, verified against the

@@ -20,6 +20,10 @@ x-lb-env: &lb-env
   # the in-network dind (never the host socket). The image built by
   # scripts/build.sh includes the CLI.
   DOCKER_HOST: tcp://dind:2375
+  # Deterministic update surface: the suite never depends on GitHub. With the
+  # opt-out set, /api/version reports disabled, Status has no update/security
+  # check and metrics omit the cached update gauges.
+  DISABLE_UPDATE_CHECK: "true"
 
 x-lb-service: &lb-service
   image: ${LBT_IMAGE:-lbt-lazybackup:dev}
