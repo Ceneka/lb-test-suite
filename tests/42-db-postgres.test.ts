@@ -2,20 +2,18 @@
  * P0-13: PostgreSQL dump + restore.
  *
  * - Native `pg_dump` runs on `ssh-a` and the `.sql.gz` lands locally.
- * - The dump is a plain SQL text archive: CREATE TABLE + COPY, no DROP TABLE,
- *   no CREATE DATABASE.
- * - Restore contract: PostgreSQL restores run with ON_ERROR_STOP +
- *   --single-transaction and never DROP existing objects, so a restore over a
- *   populated database must fail (rolled back) and a restore over an emptied /
- *   recreated database must reproduce the rows byte-for-byte (checksum of an
- *   ordered query).
+ * - The dump is a plain SQL text archive: `--clean --if-exists` DROP
+ *   statements + CREATE TABLE + COPY, no CREATE DATABASE.
+ * - Restore contract (v0.8): PostgreSQL restores run with ON_ERROR_STOP +
+ *   --single-transaction and drop/recreate the dumped objects, so restoring
+ *   over a populated database succeeds and yields the dumped state.
  * - Also: the ad-hoc `POST /api/backups/database/test` probe.
  *
  * The source is a PostgreSQL 17 container in `dind` published on the dind
  * network (`dind:<port>`). The compose `postgres` service runs 16 while the
  * `ssh-a`/`lb` clients are 17/18, and any pg_dump ≥17 dump starts with
- * `SET transaction_timeout`, which a 16 server rejects during restore. Using a
- * 17 server keeps this scenario about LazyBackup, not about client/server skew.
+ * `SET transaction_timeout`, which a 16 server rejects during restore — the
+ * runner filters that line on restore, and tests/89 covers the 18 → 16 skew.
  * (Proposed shared fix: bump env/compose.yml `postgres` to `postgres:17-alpine`.)
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -64,10 +62,6 @@ async function createSeededDatabase(name: string): Promise<void> {
 
 async function dropDatabase(name: string): Promise<void> {
   await pgAdminSql(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE);`);
-}
-
-async function createEmptyDatabase(name: string): Promise<void> {
-  await pgAdminSql(`CREATE DATABASE "${name}" OWNER ${PG_USER};`);
 }
 
 async function checksum(name: string): Promise<string> {
@@ -142,7 +136,7 @@ function postgresConfig(options: {
 
 describe('42 postgres dump and restore', () => {
   test(
-    'P0-13: native dump from ssh-a, restore into a recreated database',
+    'P0-13: native dump from ssh-a restores over the existing database',
     async () => {
       const id = idSuffix();
       const database = `lbtg4pg${id}`;
@@ -169,19 +163,19 @@ describe('42 postgres dump and restore', () => {
       expect(run.artifactPath).toBe(artifact);
       expect(await pathExists(SERVICES.lb, artifact)).toBe(true);
 
-      // Archive is a valid gzip with plain SQL: schema + COPY, no drop/create.
+      // Archive is a valid gzip with plain SQL: schema + COPY and clean DROPs.
       await execInService(SERVICES.lb, `gzip -t ${shQuote(artifact)}`);
       const dumpHead = (
-        await execInService(SERVICES.lb, `gzip -dc ${shQuote(artifact)} | head -120`)
+        await execInService(SERVICES.lb, `gzip -dc ${shQuote(artifact)} | head -160`)
       ).stdout;
       expect(dumpHead).toContain('CREATE TABLE public.items');
       expect(dumpHead).toContain('COPY public.items');
-      expect(dumpHead).not.toContain('DROP TABLE');
+      expect(dumpHead).toContain('DROP TABLE IF EXISTS public.items');
       expect(dumpHead).not.toContain('CREATE DATABASE');
 
       // Mutate the source data (no schema change), then prove the documented
-      // no-clean contract: restoring on top of existing tables fails and rolls
-      // back instead of silently duplicating or deleting data.
+      // clean-restore contract: restoring over the populated database drops
+      // and recreates the tables instead of failing and rolling back.
       await dindPsql(
         pgContainer,
         database,
@@ -189,26 +183,8 @@ describe('42 postgres dump and restore', () => {
 UPDATE items SET label = 'mutated' WHERE id = 1;`,
         { user: PG_USER }
       );
-      const mutatedChecksum = await checksum(database);
-      expect(mutatedChecksum).not.toBe(originalChecksum);
+      expect(await checksum(database)).not.toBe(originalChecksum);
       expect(await query(database, 'SELECT count(*) FROM items;')).toBe('200');
-
-      const overExisting = await lb.post<{ error?: string }>(
-        `/api/history/${run.id}/restore`,
-        { confirm: true, allowRetarget: true },
-        { allowError: true }
-      );
-      expect(overExisting.status).toBeGreaterThanOrEqual(400);
-      expect(String(overExisting.data?.error ?? '')).toContain('items');
-      // ON_ERROR_STOP + --single-transaction: nothing was applied.
-      expect(await checksum(database)).toBe(mutatedChecksum);
-
-      // Empty/recreate the target and restore into it (default target).
-      await dropDatabase(database);
-      await createEmptyDatabase(database);
-      expect(
-        await query(database, "SELECT count(*) FROM pg_tables WHERE tablename = 'items';")
-      ).toBe('0');
 
       const restored = await lb.restore(run.id, { allowRetarget: true });
       expect(restored.success).toBe(true);
@@ -266,9 +242,6 @@ UPDATE items SET label = 'mutated' WHERE id = 1;`,
         { user: PG_USER }
       );
       expect(await checksum(database)).not.toBe(originalChecksum);
-
-      await dropDatabase(database);
-      await createEmptyDatabase(database);
 
       const restored = await lb.restore(run.id, { allowRetarget: true });
       expect(restored.success).toBe(true);

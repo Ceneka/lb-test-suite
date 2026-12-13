@@ -67,6 +67,8 @@ export type HistoryEntry = {
   artifactPath?: string | null;
   artifactSha256?: string | null;
   artifactRemoved?: boolean | null;
+  artifactRemovedReason?: string | null;
+  errorMessage?: string | null;
   deliveryState?: string | null;
   deliveryError?: string | null;
   logOutput?: string | null;

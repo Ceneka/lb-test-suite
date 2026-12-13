@@ -12,8 +12,10 @@
  * - `ssh-keys.json` contains the SSH key row created by this test.
  *
  * It also proves the non-local guards: a Bro peer destination without a
- * passphrase is rejected at create time (400), and a server destination without
- * a passphrase is refused by the run before any artifact is produced.
+ * passphrase is rejected at create time (400), and since v0.8 the same
+ * save-time rule covers server and S3 destinations (A5). Instance archives
+ * are downloadable from History even though they are not restorable through
+ * the pipeline (B2 fixed).
  */
 import { Database } from 'bun:sqlite';
 import { beforeAll, describe, expect, test } from 'bun:test';
@@ -27,7 +29,6 @@ import {
   ensureActiveAgeKey,
   extractTarGz,
   uniqueId,
-  waitForRunOutcome,
   withTempDir,
 } from '../src/lib/git-crypto';
 import { LbClient } from '../src/lib/lb';
@@ -110,8 +111,9 @@ describe('52 instance meta-backup', () => {
       expect(run.logOutput ?? '').not.toContain('Snapshot: WAL copy');
 
       await withTempDir('lbt-instance', async (dir) => {
-        // The History download endpoint refuses instance archives (see the
-        // LB-BUG test below), so the file is taken from the backup volume.
+        // History download now serves instance archives too (see the last
+        // test); this copy from the backup volume verifies the landed file
+        // independently of the API.
         const downloaded = path.join(dir, 'instance.tar.gz.age');
         await copyFromService(SERVICES.lb, artifactPath, downloaded);
         const bytes = new Uint8Array(await fs.readFile(downloaded));
@@ -218,9 +220,8 @@ describe('52 instance meta-backup', () => {
       expect(peerRejected.status).toBe(400);
       expect(JSON.stringify(peerRejected.data).toLowerCase()).toContain('passphrase');
 
-      // For server/S3 destinations the write is accepted (the passphrase rule
-      // is enforced by the run itself). The run must fail before landing
-      // anything, with the explicit wrap error.
+      // Server destinations are validated at save time too (A5): the same
+      // passphrase rule the run enforces rejects the request with a 400.
       const sshKeyId = await createFixtureSshKey(lb, `g5-instguard-key-${id}`);
       const server = await lb.createServer({
         name: `g5-instguard-server-${id}`,
@@ -233,50 +234,27 @@ describe('52 instance meta-backup', () => {
       const test = await lb.testServer(server.id);
       expect(test.success).toBe(true);
 
-      const destination = `/data/instance-nopass-${id}`;
-      const create = await lb.post<{ id: string }>(
+      const create = await lb.post(
         '/api/backups',
         instanceBackupInput({
           name: `g5-instance-nopass-${id}`,
-          destinationPath: destination,
+          destinationPath: `/data/instance-nopass-${id}`,
           destinationKind: 'server',
           destinationServerId: server.id,
         }),
         { allowError: true }
       );
-      expect([201, 400]).toContain(create.status);
-
-      if (create.status === 400) {
-        expect(JSON.stringify(create.data).toLowerCase()).toContain('passphrase');
-        return;
-      }
-
-      const config = create.data;
-      const historyId = await lb.runBackup(config.id);
-      const outcome = await waitForRunOutcome(lb, historyId, RUN_TIMEOUT_MS);
-      expect(outcome.status).toBe('failed');
-      const message = `${outcome.errorMessage ?? ''}\n${outcome.logOutput ?? ''}`;
-      expect(message).toContain('requires a passphrase wrap');
-      if (typeof outcome.artifactPath === 'string' && outcome.artifactPath) {
-        expect(await pathExists(SERVICES.sshA, outcome.artifactPath)).toBe(false);
-      }
+      expect(create.status).toBe(400);
+      expect(JSON.stringify(create.data).toLowerCase()).toContain('passphrase');
+      expect(JSON.stringify(create.data)).toContain(
+        'Instance backups require an archive passphrase'
+      );
     },
     TEST_TIMEOUT_MS
   );
 
-  // LB-BUG: GET /api/history/:id/download shares the restore gate
-  // (src/lib/backup/restore-eligibility.ts:69 `canDownloadBackup =
-  // canRestoreBackup`), and `lazybackup_instance` is not a restorable source
-  // type (:13-16). A successful instance meta-backup therefore answers 400
-  // "This artifact cannot be downloaded" and the History UI hides the download
-  // button (src/components/history-download-button.tsx:58) — even though the
-  // wrapped archive is exactly what an operator needs for disaster recovery.
-  // Repro: run any `sourceType=lazybackup_instance` config, then
-  //   GET /api/history/<id>/download  -> 400
-  // Correct behavior: successful instance artifacts are downloadable (the
-  // file is passphrase-wrapped; P1-09 documents this step).
-  test.skip(
-    'instance meta-backup artifacts can be downloaded from History (LB-BUG)',
+  test(
+    'instance meta-backup artifacts can be downloaded from History (B2 fixed)',
     async () => {
       const id = uniqueId('instdl');
       const config = await lb.createBackup(
@@ -289,6 +267,11 @@ describe('52 instance meta-backup', () => {
       const run = await lb.runBackupToCompletion(config.id, { timeoutMs: RUN_TIMEOUT_MS });
       const download = await lb.download(run.id);
       expect(download.bytes.byteLength).toBeGreaterThan(0);
+      expect(download.filename ?? '').toMatch(/\.tar\.gz\.age$/);
+      // The bytes are the passphrase-wrapped archive, not an error page.
+      expect(new TextDecoder().decode(download.bytes.slice(0, 21))).toBe(
+        'age-encryption.org/v1'
+      );
     },
     TEST_TIMEOUT_MS
   );

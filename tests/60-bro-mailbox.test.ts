@@ -101,9 +101,29 @@ describe('60 bro mailbox + recall', () => {
 
       if (run.mailboxPending) {
         const staged = await stagingFiles(SERVICES.lb, artifact.objectKey);
-        expect(staged.length).toBe(1);
-        expect(staged[0]).toBe(`/backups/peers-staging/${pair.lbSide.id}/${artifact.objectKey}`);
-        expect((await fileHead(SERVICES.lb, staged[0]!)).startsWith('age-encryption.org/v1')).toBe(true);
+        if (staged.length === 0) {
+          // The mailbox worker can pull + ACK and delete staging between the
+          // success poll and this listing. That is a delivered artifact, not a
+          // lost one: prove the run settled instead of flaking on the race.
+          const deliveredAlready = (await lb.getHistory(run.id)) as BroRun;
+          expect(deliveredAlready.mailboxPending ?? false).toBe(false);
+        } else {
+          expect(staged.length).toBe(1);
+          expect(staged[0]).toBe(`/backups/peers-staging/${pair.lbSide.id}/${artifact.objectKey}`);
+          const head = await execInService(
+            SERVICES.lb,
+            `head -c 27 ${shQuote(staged[0]!)}`,
+            { allowFailure: true }
+          );
+          if (head.code === 0) {
+            expect(head.stdout.startsWith('age-encryption.org/v1')).toBe(true);
+          } else {
+            // Narrower window of the same race: the file was consumed before
+            // head ran. The ACK must have landed for staging to be removed.
+            const deliveredAlready = (await lb.getHistory(run.id)) as BroRun;
+            expect(deliveredAlready.mailboxPending ?? false).toBe(false);
+          }
+        }
       }
 
       // Deliver: the friend pulls the staged object and ACKs with its sha256.

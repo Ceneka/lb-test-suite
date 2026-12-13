@@ -253,4 +253,46 @@ describe('72 webhooks', () => {
     },
     180_000
   );
+
+  test(
+    'A10: a failure webhook on a plain LAN hostname is accepted and delivered',
+    async () => {
+      const id = uniqueSuffix();
+      const hookPath = `/lan-host-${id}`;
+      // `webhook` is a compose DNS name (a private address), not a literal IP.
+      // A10 was that save-time validation refused every plain-http hostname;
+      // the guard now defers the name check to delivery, where it resolves.
+      const hookUrl = `http://webhook:8080${hookPath}`;
+
+      await setSettings(lb, {
+        failureWebhookUrl: hookUrl,
+        failureWebhookMethod: 'GET',
+        failureWebhookHeaders: '',
+        failureWebhookBody: '',
+      });
+      const stored = (await lb.get<Record<string, string>>('/api/settings')).data;
+      expect(stored.failureWebhookUrl).toBe(hookUrl);
+
+      const config = await lb.createBackup({
+        ...localPathBackupInput({
+          name: `wh-lan-${id}`,
+          sourcePath: `/data/wh-lan-src-${id}`,
+          destinationPath: `/backups/wh-lan-dst-${id}`,
+        }),
+        preBackupCommands: 'exit 5',
+      });
+      createdConfigIds.push(config.id);
+
+      const run = await runBackupTerminal(lb, config.id);
+      expect(run.status).toBe('failed');
+      expect(run.errorMessage ?? '').toStartWith('Pre-backup command failed (exit 5)');
+
+      const delivered = await waitForWebhookRequest(
+        (request) => request.path === hookPath,
+        { label: `LAN-hostname failure webhook ${hookPath}` }
+      );
+      expect(delivered.method).toBe('GET');
+    },
+    180_000
+  );
 });

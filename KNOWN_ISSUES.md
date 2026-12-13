@@ -1,8 +1,9 @@
 # Known issues
 
-LazyBackup issues found by this suite. Verified against
-`feat/lazybro-tauri-desktop` @ `26bc653` (2026-12-08). Paths are relative to
-the LazyBackup repo.
+LazyBackup issues found by this suite. Originally verified against
+`feat/lazybro-tauri-desktop` @ `26bc653` (2026-12-08); the fixed items below
+were re-verified against `feat/0.8-reliability` @ `986d1c4` (2026-12-13).
+Paths are relative to the LazyBackup repo.
 
 - **Bugs** have a skipped test (`test.skip` + `// LB-BUG:`) that asserts the
   correct behaviour while the bug is open. Re-enable it when the fix lands.
@@ -44,72 +45,93 @@ the LazyBackup repo.
 - **Tests:** the "local source" cases in `tests/42-db-postgres.test.ts` and
   `tests/43-db-mariadb.test.ts`.
 
-### B2. Instance meta-backups cannot be downloaded
+### B2. Instance meta-backups cannot be downloaded — FIXED
 
+- **Status:** fixed in v0.8 (`feat/0.8-reliability` @ `986d1c4`).
+  `canDownloadBackup` (`src/lib/backup/restore-eligibility.ts`) now has its own
+  source-type gate that includes `lazybackup_instance`; restore stays manual,
+  download does not depend on it. Verified by the re-enabled download case in
+  `tests/52-instance.test.ts` (bytes start with `age-encryption.org/v1` and the
+  filename is `*.tar.gz.age`).
 - **Severity:** high for disaster recovery. This is the one archive you need
   when the instance is gone.
-- **What happens:** `GET /api/history/:id/download` returns
+- **What happened:** `GET /api/history/:id/download` returned
   `400 {"error":"This artifact cannot be downloaded"}`, and the History
-  download button is hidden (`src/components/history-download-button.tsx:58`).
-  The archive can only be recovered by reading the volume or fetching it from
-  S3 or the peer by hand.
+  download button was hidden. The archive could only be recovered by reading
+  the volume or fetching it from S3 or the peer by hand.
 - **Cause:** `canDownloadBackup = canRestoreBackup`
   (`src/lib/backup/restore-eligibility.ts:69`), and `lazybackup_instance` is
-  not a restorable source type (`:13-16`). Restore must stay manual, but
-  download should not depend on restore.
+  not a restorable source type (`:13-16`).
 - **Fix:** give download its own gate that also allows `lazybackup_instance`.
-- **Test:** `tests/52-instance.test.ts` (skipped download case).
+- **Test:** `tests/52-instance.test.ts` (download case, no longer skipped).
 
-### B3. Duplicate-destination guard does not collapse `.` / `..`
+### B3. Duplicate-destination guard does not collapse `.` / `..` — FIXED
 
-- **Severity:** medium. Two configs can write into the same folder: files get
+- **Status:** fixed in v0.8 (`feat/0.8-reliability` @ `986d1c4`). The
+  uniqueness key is now built from `destinationCompareKey` /
+  `collapsePathForCompare` (`src/lib/backup/destination.ts`), which collapses
+  empty, `.` and `..` segments for local, remote and S3/peer destinations.
+  Verified by the re-enabled test in `tests/16-api-guards.test.ts`:
+  `/backups/x`, `/backups/./x`, `/backups/x/.` and `/backups/a/../x` all answer
+  409.
+- **Severity:** medium. Two configs could write into the same folder: files get
   mixed and both histories report the same `artifactPath`.
-- **What happens:** `/backups/x`, `/backups/./x`, `/backups/x/.` and
-  `/backups/a/../x` are all accepted (201) as different destinations.
+- **What happened:** `/backups/x`, `/backups/./x`, `/backups/x/.` and
+  `/backups/a/../x` were all accepted (201) as different destinations.
 - **Cause:** `resolveLocalBackupPath` (`src/lib/backup/destination.ts:22`)
-  expands only `~`, relative paths and trailing slashes, and the uniqueness
-  key (`:137`) is built from it. At run time `local-paths.ts:15` uses
+  expanded only `~`, relative paths and trailing slashes, and the uniqueness
+  key (`:137`) was built from it. At run time `local-paths.ts:15` used
   `path.resolve`, which does collapse the segments.
 - **Fix:** normalize with `path.posix.normalize` / `path.resolve` inside
   `resolveLocalBackupPath`.
-- **Test:** `tests/16-api-guards.test.ts:287`.
+- **Test:** `tests/16-api-guards.test.ts` (dot-segment case, no longer skipped).
 
 ### B4. The `read_only` exception for `…/test` names the wrong method
 
 - **Severity:** low. Docs and code disagree; nothing is exposed.
-- **What happens:** `src/lib/auth/permissions.ts:142-144` and `AGENTS.md`
-  describe `POST /api/servers/:id/test` and `POST /api/s3-profiles/:id/test`
-  as the allowed writes for `read_only` tokens. Those routes only export
-  `GET` (`src/app/api/servers/[id]/test/route.ts:7`, same for S3 and Git), so
-  a POST passes the gate and then gets Next's empty 405. The GET already works
-  for `read_only`.
-- **Fix:** drop the exceptions and fix `AGENTS.md`. Alternatively, make the
-  routes POST and keep the exceptions.
+- **What happens:** `src/lib/auth/permissions.ts` and `AGENTS.md` describe
+  `POST /api/servers/:id/test` and `POST /api/s3-profiles/:id/test` as the
+  allowed writes for `read_only` tokens. Since v0.8 the server route really
+  exports `POST` (it answers 200), but the S3 and Git routes still export only
+  `GET` (`src/app/api/s3-profiles/[id]/test/route.ts`), so a POST passes the
+  gate and then gets Next's empty 405. The GET works for `read_only` either
+  way.
+- **Fix:** make the S3/Git routes POST too (like the server route), or drop the
+  exceptions and fix `AGENTS.md`.
 - **Test:** `tests/71-api-tokens.test.ts` asserts the current GET/405
-  behaviour.
+  behaviour (server POST 200, S3 POST 405).
 
 ## Needs attention
 
-### A1. Restoring an old run can return another run's data
+### A1. Restoring an old run can return another run's data — FIXED
 
+- **Status:** fixed in v0.8 (`feat/0.8-reliability` @ `986d1c4`).
+  `markSupersededArtifacts` (`src/lib/backup/artifact-retention.ts`) runs after
+  a success row is written and flags older rows of the same config with the
+  same `artifactPath` as `artifactRemoved` with reason
+  `Replaced by a newer run`; restore and download refuse them instead of
+  serving the newest bytes. Unchanged-skip runs are exempt (the object was
+  reused). Verified by `tests/87-superseded-artifacts.test.ts`: two runs of a
+  non-versioned Docker-volume config, first row `artifactRemoved`, its
+  restore/download answer 400 with the reason, the newest run restores
+  byte-identically.
 - **Scope:** archive-type backups (database dump, Docker volume, git mirror,
   encrypted path) **without versioning** to a local or SSH destination.
-- **What happens:** the artifact name is fixed per config (`<db>.sql.gz`,
-  `<volume>.tar.gz`, …), so every run overwrites the previous file. Restoring
-  last week's history entry silently restores today's content. Bro Space marks
-  superseded runs (`artifactRemoved`, "replaced by a newer run"); local and
-  SSH destinations do not.
-- **Options:** mark older runs as superseded, as the peer path does, or put a
-  timestamp in the artifact name.
+- **What happened:** the artifact name is fixed per config (`<db>.sql.gz`,
+  `<volume>.tar.gz`, …), so every run overwrote the previous file. Restoring
+  last week's history entry silently restored today's content. Bro Space
+  marked superseded runs; local and SSH destinations did not.
+- **Fix:** mark older runs as superseded, as the peer path does.
 
 ### A2. Age-based file retention never keeps more than one dump or volume
 
 - **What happens:** `cleanupOldFiles` only looks at top-level
-  `.tar.gz` / `.sql.gz` / `.sqlite.gz` files. Because of A1, an unversioned
-  dump or volume config only ever has one such file, so "keep 30 days"
+  `.tar.gz` / `.sql.gz` / `.sqlite.gz` files. A non-versioned dump or volume
+  config overwrites its fixed artifact name on every run, so "keep 30 days"
   effectively means "keep the last run". A bad dump replaces the last good
   one. Only instance archives, which carry a timestamp, get real age-based
-  retention.
+  retention. (A1 is fixed — old rows are no longer restorable — but there is
+  still no earlier file to keep.)
 - **Test:** `tests/13-file-retention.test.ts` uses instance archives for this
   reason.
 
@@ -140,30 +162,39 @@ the LazyBackup repo.
   everywhere" that bumps `sessionEpoch`.
 - **Test:** `tests/70-auth-session.test.ts`.
 
-### A5. Instance passphrase is validated differently depending on the destination
+### A5. Instance passphrase is validated differently depending on the destination — FIXED
 
-- **What happens:** a peer destination without a passphrase is rejected at
-  save time (400). A server or S3 destination without one saves fine, and
-  every run then fails with `Instance meta-backup to a non-local destination
+- **Status:** fixed in v0.8 (`feat/0.8-reliability` @ `986d1c4`). The create
+  and update schema (`src/lib/backup/schema.ts`) calls
+  `instanceBackupNeedsPassphrase`, the same predicate the runner uses, and
+  rejects with the shared
+  `Instance backups require an archive passphrase unless the destination is
+  local and under BACKUP_STORAGE_PATH` message. Verified by
+  `tests/88-instance-passphrase.test.ts` (S3 and SSH destinations: 400 without
+  a passphrase, 201 with one; a local destination under `/backups` still needs
+  none) and by the updated server case in `tests/52-instance.test.ts`.
+- **What happened:** a peer destination without a passphrase was rejected at
+  save time (400). A server or S3 destination without one saved fine, and
+  every run then failed with `Instance meta-backup to a non-local destination
   requires a passphrase wrap`.
 - **Fix:** apply the same check in the save-time validation for all non-local
   destinations.
 
-### A6. Postgres restore cannot go over existing tables, and dump/server versions must match
+### A6. Postgres restore cannot go over existing tables, and dump/server versions must match — FIXED
 
-- **No clean restore:** the dump is piped to `psql` without
-  `--clean --if-exists`, so restoring over a database that still has the
-  tables fails and rolls back. MariaDB/MySQL dumps include `DROP TABLE` and
-  work. Users have to drop or recreate the database first, and nothing in the
-  UI says so.
-- **Client newer than server:** a dump made with `pg_dump` 17 or newer starts
-  with `SET transaction_timeout = 0;`, which a Postgres 16 server rejects when
-  restoring. The runner image ships `pg_dump` 18. Dumping from a 16 server and
-  restoring to it fails whenever the client is 17 or newer.
-- **Options:** dump with `--clean --if-exists`, and filter or skip unknown
-  `SET` lines on restore (or warn about the version mismatch).
-- **Test:** `tests/42-db-postgres.test.ts` runs a Postgres 17 inside dind to
-  get around the version mismatch.
+- **Status:** fixed in v0.8 (`feat/0.8-reliability` @ `986d1c4`). `pg_dump`
+  now runs with `--clean --if-exists`, and the restore filters the
+  `SET transaction_timeout = …;` line that Postgres 16 rejects. Verified by
+  `tests/42-db-postgres.test.ts` (dump head contains `DROP TABLE IF EXISTS`,
+  restoring over mutated rows succeeds and yields the dumped checksum) and
+  `tests/89-postgres-inplace.test.ts` (dump from a Postgres 16 server with the
+  runner's `pg_dump` 18, in-place restore over a non-empty database).
+- **No clean restore (was):** the dump was piped to `psql` without
+  `--clean --if-exists`, so restoring over a database that still had the
+  tables failed and rolled back. MariaDB/MySQL dumps included `DROP TABLE`.
+- **Client newer than server (was):** a dump made with `pg_dump` 17 or newer
+  starts with `SET transaction_timeout = 0;`, which a Postgres 16 server
+  rejected when restoring. The runner image ships `pg_dump` 18.
 
 ### A7. S3 connection errors have no context
 
@@ -192,18 +223,24 @@ the LazyBackup repo.
   profile cannot restore an artifact it did not create, because restore needs
   the original `backup_history` row and its `configSnapshot`. Today's
   disaster-recovery path is: restore the instance meta-backup's SQLite by hand
-  (B2 makes getting that archive harder), or download the object and decrypt
-  it with `age` outside LazyBackup.
+  (B2 is fixed: the archive is downloadable from History, but it is still not
+  restorable through the API), or download the object and decrypt it with
+  `age` outside LazyBackup.
 - **Options:** "import artifact" or "browse destination" to rebuild history
   from S3, Bro or a path.
 - **Test:** `tests/53-dr-s3-vault.test.ts` checks the manual route works
   end to end.
 
-### A10. Webhook URLs cannot use a hostname on a private network
+### A10. Webhook URLs cannot use a hostname on a private network — FIXED
 
-- **What happens:** with `ALLOW_LAN_WEBHOOKS=true`, `http://<hostname>:port`
-  is still refused. The URL guard does not resolve names before applying the
-  private-network exception, so only literal private IPs or HTTPS work
+- **Status:** fixed in v0.8 (`feat/0.8-reliability` @ `986d1c4`).
+  `webhookUrlPolicy` sets `deferHttpNameCheckToResolve` when
+  `ALLOW_LAN_WEBHOOKS=true`: a plain-http hostname is accepted at save time and
+  the resolved address is checked at delivery. Verified by the
+  `http://webhook:8080/…` case in `tests/72-webhooks.test.ts`: the setting is
+  stored and a failing run's webhook is delivered to the compose DNS name.
+- **What happened:** with `ALLOW_LAN_WEBHOOKS=true`, `http://<hostname>:port`
+  was still refused. The URL guard did not resolve names before applying the
+  private-network exception, so only literal private IPs or HTTPS worked
   (`src/lib/net/url-guard.ts:217-225,384-433`). Docker or LAN users expect
   `http://ntfy:80` to work.
-- **Test:** the suite points webhooks at the receiver's container IP.

@@ -126,7 +126,9 @@ describe('61 bro versioning', () => {
       // of restoring a mismatched artifact later.
       const old = (await lb.getHistory(run1.id)) as BroRun;
       expect(old.artifactRemoved).toBe(true);
-      expect(old.artifactRemovedReason ?? '').toContain('replaced by a newer run');
+      expect((old.artifactRemovedReason ?? '').toLowerCase()).toContain(
+        'replaced by a newer run'
+      );
 
       const refused = await lb.post(
         `/api/history/${run1.id}/restore`,
@@ -134,7 +136,9 @@ describe('61 bro versioning', () => {
         { allowError: true }
       );
       expect(refused.status).toBe(400);
-      expect(JSON.stringify(refused.data)).toContain('replaced by a newer run');
+      expect(JSON.stringify(refused.data).toLowerCase()).toContain(
+        'replaced by a newer run'
+      );
 
       // One object key holds only the newest bytes.
       expect(await peerStoredKeys(SERVICES.lbPeer, prefix)).toEqual([objectKey1!]);

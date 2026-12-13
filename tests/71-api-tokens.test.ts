@@ -9,6 +9,9 @@
  * - ad-hoc probes are denied for read_only (SSRF surface)
  * - a plain token cannot set preBackupCommands or run exec_command
  * - remote_exec lifts both restrictions
+ * - a read_only token cannot download backup contents (403)
+ * - a plain token may restore a run in place, not retarget it (403 without
+ *   remote_exec); the session cannot restore onto ssh-a's exact `/etc` (400)
  * - real HTTP methods: the by-id `…/test` routes are GET-only (POST → 405),
  *   although AGENTS.md / permissions.ts list them as POST.
  */
@@ -22,7 +25,7 @@ import {
 } from '../src/lib/auth-notify';
 import { LB_PASSWORD, MINIO, SERVICES, SSH, testSshPrivateKey } from '../src/lib/env';
 import { writeTextFile } from '../src/lib/fixtures';
-import { LbClient } from '../src/lib/lb';
+import { LbClient, type HistoryEntry } from '../src/lib/lb';
 
 let lb: LbClient;
 let suffix: string;
@@ -30,6 +33,7 @@ let sshKeyId: string;
 let serverId: string;
 let s3ProfileId: string;
 let baseConfigId: string;
+let baseRun: HistoryEntry;
 let plainToken: MintedToken;
 let readOnlyToken: MintedToken;
 let remoteExecToken: MintedToken;
@@ -78,6 +82,8 @@ beforeAll(async () => {
     `/data/tok-base-src-${suffix}/file.txt`,
     'token base config\n'
   );
+  baseRun = await lb.runBackupToCompletion(baseConfigId, { timeoutMs: 240_000 });
+  expect(baseRun.status).toBe('success');
 
   plainToken = await mintApiToken(lb, {
     name: `tok-plain-${suffix}`,
@@ -390,6 +396,86 @@ describe('71 API tokens', () => {
 
     await lb.del(`/api/backups/${configId}`, { allowError: true });
   }, 120_000);
+
+  test(
+    'read_only Bearer: downloading backup contents is 403 even though download is a GET',
+    async () => {
+      const denied = await bearerRequest<{ error?: string }>(
+        lb.baseUrl,
+        readOnlyToken.token,
+        'GET',
+        `/api/history/${baseRun.id}/download`
+      );
+      expect(denied.status).toBe(403);
+      expect(String(denied.data.error ?? '')).toContain('read_only');
+      expect(String(denied.data.error ?? '')).toContain('browser session');
+
+      // The same artifact downloads fine from the browser session: the gate is
+      // the token permission, not the run.
+      const downloaded = await lb.download(baseRun.id);
+      expect(downloaded.bytes.byteLength).toBeGreaterThan(0);
+    },
+    120_000
+  );
+
+  test(
+    'plain Bearer: restore in place is allowed, retargeting needs remote_exec',
+    async () => {
+      const token = plainToken.token;
+      const restoreSource = `/data/tok-base-src-${suffix}`;
+      const retargetPath = `/backups/tok-retarget-${suffix}`;
+
+      const retargeted = await bearerRequest<{ error?: string }>(
+        lb.baseUrl,
+        token,
+        'POST',
+        `/api/history/${baseRun.id}/restore`,
+        { confirm: true, targetPath: retargetPath }
+      );
+      expect(retargeted.status).toBe(403);
+      expect(String(retargeted.data.error ?? '')).toContain('remote_exec');
+      expect(String(retargeted.data.error ?? '')).toContain('different path');
+
+      // Asking for allowRetarget without moving anything is still a retarget.
+      const allowRetargetOnly = await bearerRequest<{ error?: string }>(
+        lb.baseUrl,
+        token,
+        'POST',
+        `/api/history/${baseRun.id}/restore`,
+        { confirm: true, allowRetarget: true }
+      );
+      expect(allowRetargetOnly.status).toBe(403);
+      expect(String(allowRetargetOnly.data.error ?? '')).toContain('remote_exec');
+
+      // In place (no target fields, no allowRetarget) is allowed.
+      const inPlace = await bearerRequest<{ success: boolean; targetPath?: string }>(
+        lb.baseUrl,
+        token,
+        'POST',
+        `/api/history/${baseRun.id}/restore`,
+        { confirm: true }
+      );
+      expect(inPlace.status).toBe(200);
+      expect(inPlace.data.success).toBe(true);
+      expect(inPlace.data.targetPath).toBe(restoreSource);
+
+      // The running-system guard applies to the browser session too: an exact
+      // `/etc` on ssh-a is refused before anything is written.
+      const refused = await lb.post<{ error?: string }>(
+        `/api/history/${baseRun.id}/restore`,
+        {
+          confirm: true,
+          allowRetarget: true,
+          targetServerId: serverId,
+          targetPath: '/etc',
+        },
+        { allowError: true }
+      );
+      expect(refused.status).toBe(400);
+      expect(String(refused.data.error ?? '')).toContain('Refusing to restore onto /etc');
+    },
+    180_000
+  );
 
   test('invalid Bearer token is rejected', async () => {
     const res = await bearerRequest<{ error?: string }>(

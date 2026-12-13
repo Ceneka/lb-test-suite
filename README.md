@@ -187,8 +187,8 @@ the failure message.
 Every scenario drives LazyBackup only through its HTTP API, then checks the
 **content** that came back: full manifests (path, type, mode, size, sha256,
 symlink target), database checksums over ordered queries, git refs + `git fsck`,
-age headers and out-of-band decryption. A full run is 103 tests in ~6 minutes
-(100 pass, 3 skipped for known issues).
+age headers and out-of-band decryption. A full run is 119 tests in ~10 minutes
+(118 pass, 1 skipped: the recovery-kit case that needs a fixed instance URL).
 
 | Files | Group | Covers |
 |---|---|---|
@@ -200,7 +200,7 @@ age headers and out-of-band decryption. A full run is 103 tests in ~6 minutes
 | `50`–`53` | git / crypto / instance | git mirror refs, encryption + key rotation + recovery recipient (decrypted outside LB), instance meta-backup unpacked by hand, disaster recovery from S3 with an exported vault |
 | `60`–`64` | Bro Space | pairing, mailbox staging → ACK, ciphertext on the friend, recall restore (202 → 200), supersede/versioning + remote pruning, unchanged skip, owner controls, instance archive to a peer, recovery kit |
 | `70`–`74` | auth / notify | session, CSRF, 415, logout; API tokens (`read_only`, `remote_exec`, `authorize_keys`); failure webhook + success ping (receiver service `webhook`); authorize-key with a real SSH login; MCP `tools/list` per permission |
-| `80`–`84` | v0.8 features | archive integrity checks (streaming self-test, S3 checksum + size, remote sha256), Prometheus `/api/metrics` with a `read_only` token, per-backup bandwidth limit, smart (GFS) version retention, linked copies (trigger, restore, API rules) |
+| `80`–`90` | v0.8 features | archive integrity checks (streaming self-test, S3 checksum + size, remote sha256), Prometheus `/api/metrics` with a `read_only` token, per-backup bandwidth limit, smart (GFS) version retention, linked copies (trigger, restore, API rules), cancel + run time limit, restore records, superseded artifacts, instance passphrase at save time, Postgres in-place restore, ops surface (settings validation, status queue/disk, maintenance pass) |
 
 Group helpers live in `src/lib/<group>.ts`. Background research used to write
 the scenarios: `docs/api-contracts.md` (exact payloads, verified against the
@@ -213,13 +213,16 @@ Full list with causes, fixes and behaviours that need a decision:
 [KNOWN_ISSUES.md](./KNOWN_ISSUES.md).
 
 Tests marked `test.skip` with a `// LB-BUG:` comment assert the correct
-behaviour and should be re-enabled once the bug is fixed:
+behaviour and should be re-enabled once the bug is fixed. B2 (instance
+download), B3 (dot-segment destinations), A1 (superseded artifacts), A5
+(instance passphrase at save), A6 (Postgres in-place restore) and A10 (LAN
+webhook hostnames) are fixed in `feat/0.8-reliability` and their tests are
+enabled again.
 
 | Test | Bug |
 |---|---|
-| `16-api-guards` | Local destination uniqueness does not collapse `.`/`..` (`/backups/x` and `/backups/./x` both accepted and write into the same folder) |
-| `52-instance` | Instance meta-backups cannot be downloaded (`/api/history/:id/download` → 400) |
 | `64-bro-instance-recovery` | Not a bug: a full recovery-kit rebuild needs the rebuilt instance to answer on the same URL (`http://lb:3000`) |
+| — | B4 (`read_only` `…/test` exception names POST while the route is GET) is asserted as today's behaviour, not skipped |
 
 ## GitHub Actions
 

@@ -1,16 +1,14 @@
 /**
  * P0-16 — API guards that keep local backup/restore safe.
  *
- * - duplicate destination path -> 409, with trailing slashes normalized,
+ * - duplicate destination path -> 409, with trailing slashes, `.`, `..` and
+ *   duplicate-slash aliases collapsed (B3 fixed in v0.8),
  * - invalid cron -> 400 (5-field requirement),
  * - nonexistent referenced endpoint ids -> 400 with the offending field,
  * - restore to forbidden local targets (/, /proc, storage root, instance data
  *   dir, the DB file, and the backup's own destination) -> 400,
  * - unnormalized restore target -> 400,
  * - PUT merge semantics: omitted keeps, null resets.
- *
- * Known LazyBackup bug (skipped test at the bottom): absolute destination
- * paths with `.`/`..` segments bypass the duplicate-destination 409.
  */
 import { beforeAll, describe, expect, test } from 'bun:test';
 import { SERVICES } from '../src/lib/env';
@@ -284,16 +282,7 @@ describe('16 API guards', () => {
     expect(renamed.enabled).toBe(false);
   });
 
-  // LB-BUG: the local duplicate-destination guard misses `.`/`..` segments in
-  // absolute paths. `resolveLocalBackupPath` (src/lib/backup/destination.ts:22-44)
-  // only expands `~`, relative paths and trailing slashes; execution instead
-  // runs `path.resolve` via `expandLocalPath` (src/lib/backup/local-paths.ts:15-22),
-  // which collapses `.`/`..`. Repro: POST a config with destinationPath
-  // `/backups/probe-dot`, then POST another with `/backups/./probe-dot` -> 201
-  // instead of 409, and both runs report artifactPath `/backups/probe-dot`
-  // (their files mix in one folder). The guard should compare fully normalized
-  // absolute paths (e.g. `path.posix.normalize`).
-  test.skip(
+  test(
     'duplicate local destination with . or .. segments is 409',
     async () => {
       const id = uniqueSuffix();
