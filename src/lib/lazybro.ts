@@ -1,0 +1,564 @@
+/**
+ * Real LazyBro client helpers for the E2E suite.
+ *
+ * LazyBro (LazyBackup's outbound-only `bro/` agent) binds 127.0.0.1 inside its
+ * compose service, so every local API call runs *inside* the container through
+ * `docker compose exec` with Bun: the request reads the local API token from
+ * `/data/config.json` and sends the headers `validateLocalControlRequest`
+ * requires (token plus CSRF/content-type on mutations).
+ *
+ * The service is shared by scenarios 98 and 99. Every scenario that calls the
+ * local API or stops/starts the container serializes through
+ * {@link withLazyBroLock}; pairing additionally goes through the suite's
+ * shared Bro Space pairing lock (`withBroLock('pairing')`).
+ *
+ * LazyBro stores friend objects under `<shareDir>/objects/<objectKey>` as-is
+ * (see `objectFilePath` in `bro/src/db.ts`); `/share` is the share volume.
+ */
+import {
+  fileHead,
+  listPeers,
+  sha256InService,
+  withBroLock,
+  type PeerInfo,
+  type RecallRestore,
+  type RestoreResponse,
+} from './bro';
+import type { PeerRestoreResult } from './dedup';
+import { compose, execInService, projectName, serviceLogs, SERVICES, shQuote } from './env';
+import { readTextFile } from './fixtures';
+import type { HistoryEntry, LbClient } from './lb';
+
+export const LB_INTERNAL_URL = 'http://lb:3000';
+export const LAZYBRO_CONFIG_PATH = '/data/config.json';
+export const LAZYBRO_OBJECTS_ROOT = '/share/objects';
+export const LAZYBRO_DATA_DIR = '/data';
+export const LAZYBRO_SHARE_DIR = '/share';
+export const LAZYBRO_PORT = 3789;
+
+export type LazyBroConfigFile = {
+  dataDir: string;
+  shareDir: string;
+  port: number;
+  label: string;
+  pollIntervalMs: number;
+  hostBaseUrl: string | null;
+  outboundToken: string | null;
+  localPeerId: string | null;
+  remotePeerId: string | null;
+  remoteLabel: string | null;
+  quotaBytes: number;
+  clientId: string;
+  localApiToken: string;
+  [key: string]: unknown;
+};
+
+export type LazyBroObject = { key: string; size: number; mtime: string };
+
+export type LazyBroSyncStatus = {
+  lastPingAt: string | null;
+  lastSyncAt: string | null;
+  lastError: string | null;
+  hostReachable: boolean;
+  authRevoked: boolean;
+  needsAttention: boolean;
+  pendingPulls: number;
+  pendingRecalls: number;
+  usedBytes: number;
+  quotaBytes: number;
+  consecutiveFailures: number;
+  nextAttemptAt: string | null;
+  activity: { kind: string; [key: string]: unknown };
+};
+
+export type LazyBroStatus = {
+  version: string;
+  logPath: string;
+  config: {
+    shareDir: string;
+    label: string;
+    hostBaseUrl: string | null;
+    remoteLabel: string | null;
+    quotaBytes: number;
+    hostStoreLimitBytes: number | null;
+    hostAcceptBackups: boolean | null;
+    hostStoredBytes: number;
+    pollIntervalMs: number;
+    maxTransferKBps: number;
+    port: number;
+    [key: string]: unknown;
+  };
+  sync: LazyBroSyncStatus;
+  objects: LazyBroObject[];
+  [key: string]: unknown;
+};
+
+export type LazyBroSyncResponse = { ok: boolean; sync: LazyBroSyncStatus };
+
+export type LazyBroDeliveryHistory = HistoryEntry & {
+  mailboxPending?: boolean | null;
+  deliveryProgress?: { delivered: number; total: number } | null;
+};
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Host-side lock shared by every scenario that touches the LazyBro service. */
+export function withLazyBroLock<T>(fn: () => Promise<T>): Promise<T> {
+  return withBroLock('lazybro', fn);
+}
+
+type LocalApiRaw = { status: number; text: string };
+
+const LOCAL_API_SCRIPT = `
+(async () => {
+  const fs = require('node:fs');
+  const req = JSON.parse(process.env.LBT_LAZYBRO_REQUEST);
+  const cfg = JSON.parse(fs.readFileSync(${JSON.stringify(LAZYBRO_CONFIG_PATH)}, 'utf8'));
+  const headers = { 'X-LazyBro-Token': cfg.localApiToken };
+  if (req.method !== 'GET') {
+    headers['X-LazyBro-CSRF'] = '1';
+    headers['Content-Type'] = 'application/json';
+  }
+  const res = await fetch('http://127.0.0.1:' + (cfg.port || ${LAZYBRO_PORT}) + req.path, {
+    method: req.method,
+    headers,
+    body: req.body === null || req.body === undefined ? undefined : JSON.stringify(req.body),
+  });
+  const text = await res.text();
+  process.stdout.write(JSON.stringify({ status: res.status, text }));
+})();
+`;
+
+async function lazyBroRequestRaw(
+  method: 'GET' | 'POST',
+  apiPath: string,
+  body?: unknown
+): Promise<LocalApiRaw> {
+  if (!apiPath.startsWith('/api/')) {
+    throw new Error(`Refusing non-API LazyBro path ${JSON.stringify(apiPath)}`);
+  }
+  const result = await execInService(SERVICES.lazybro, `bun -e ${shQuote(LOCAL_API_SCRIPT)}`, {
+    allowFailure: true,
+    env: {
+      LBT_LAZYBRO_REQUEST: JSON.stringify({ method, path: apiPath, body: body ?? null }),
+    },
+  });
+  if (result.code !== 0) {
+    throw new Error(
+      `LazyBro API ${method} ${apiPath} failed inside the container (exit ${result.code}): ` +
+        `${result.output.trim().slice(0, 800)}`
+    );
+  }
+  const stdout = result.stdout.trim();
+  let envelope: { status?: unknown; text?: unknown };
+  try {
+    envelope = JSON.parse(stdout) as { status?: unknown; text?: unknown };
+  } catch {
+    throw new Error(
+      `LazyBro API ${method} ${apiPath} returned unreadable output: ${stdout.slice(0, 500)}`
+    );
+  }
+  if (typeof envelope.status !== 'number' || typeof envelope.text !== 'string') {
+    throw new Error(
+      `LazyBro API ${method} ${apiPath} returned an unexpected envelope: ${stdout.slice(0, 500)}`
+    );
+  }
+  return { status: envelope.status, text: envelope.text };
+}
+
+async function lazyBroRequest<T>(method: 'GET' | 'POST', apiPath: string, body?: unknown): Promise<T> {
+  const raw = await lazyBroRequestRaw(method, apiPath, body);
+  if (raw.status < 200 || raw.status >= 300) {
+    throw new Error(
+      `LazyBro API ${method} ${apiPath} -> HTTP ${raw.status}: ${raw.text.slice(0, 500)}`
+    );
+  }
+  return (raw.text ? JSON.parse(raw.text) : null) as T;
+}
+
+export async function lazyBroHealth(): Promise<boolean> {
+  try {
+    const raw = await lazyBroRequestRaw('GET', '/api/health');
+    if (raw.status !== 200) return false;
+    const body = JSON.parse(raw.text) as { ok?: unknown };
+    return body?.ok === true;
+  } catch {
+    return false;
+  }
+}
+
+export async function lazyBroStatus(): Promise<LazyBroStatus> {
+  return lazyBroRequest<LazyBroStatus>('GET', '/api/status');
+}
+
+/** Read the LazyBro data-dir config (includes pairing ids and the local API token). */
+export async function lazyBroConfig(): Promise<LazyBroConfigFile> {
+  const result = await execInService(SERVICES.lazybro, `cat ${shQuote(LAZYBRO_CONFIG_PATH)}`);
+  const parsed = JSON.parse(result.stdout) as LazyBroConfigFile;
+  if (!parsed || typeof parsed !== 'object' || typeof parsed.localApiToken !== 'string') {
+    throw new Error(`LazyBro config at ${LAZYBRO_CONFIG_PATH} is malformed`);
+  }
+  return parsed;
+}
+
+/** Trigger a sync pass and wait for it to finish (single-flight on the LazyBro side). */
+export async function lazyBroSync(): Promise<LazyBroSyncResponse> {
+  return lazyBroRequest<LazyBroSyncResponse>('POST', '/api/sync');
+}
+
+export async function waitForLazyBro(timeoutMs = 60_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await lazyBroHealth()) return;
+    await sleep(300);
+  }
+  throw new Error(
+    `LazyBro did not become healthy within ${timeoutMs}ms.\n` +
+      `--- lazybro log ---\n${await serviceLogs('lazybro', 100)}`
+  );
+}
+
+/**
+ * Stop the LazyBro container so mailbox runs stay in `waiting` until a test
+ * starts it again. Only call while holding {@link withLazyBroLock}.
+ */
+export async function stopLazyBro(): Promise<void> {
+  await compose(['stop', 'lazybro']);
+}
+
+/** Start a stopped LazyBro container and wait for its local API to answer. */
+export async function startLazyBro(timeoutMs = 60_000): Promise<void> {
+  await compose(['start', 'lazybro']);
+  await waitForLazyBro(timeoutMs);
+}
+
+/** Start LazyBro only when its local API is not answering (e.g. after a failure). */
+export async function ensureLazyBroStarted(timeoutMs = 60_000): Promise<void> {
+  if (await lazyBroHealth()) return;
+  await startLazyBro(timeoutMs);
+}
+
+function normalizeUrl(url: string | null | undefined): string {
+  return (url ?? '').trim().replace(/\/+$/, '').toLowerCase();
+}
+
+async function findLazyBroPeer(lb: LbClient, localPeerId?: string | null): Promise<PeerInfo | null> {
+  const { peers } = await listPeers(lb);
+  const active = peers.filter((row) => row.kind === 'lazybro' && row.status === 'active');
+  if (localPeerId) {
+    return active.find((row) => row.remotePeerId === localPeerId) ?? null;
+  }
+  return active[0] ?? null;
+}
+
+/**
+ * Idempotent pairing of `lb` with the real LazyBro client: set lb's internal
+ * URL, create an invite on lb, `POST /api/pair` on LazyBro, then find the
+ * active LazyBro peer row on lb. Serialized under the existing pairing lock.
+ */
+export async function pairLazyBro(lb: LbClient): Promise<PeerInfo> {
+  return withBroLock('pairing', async () => {
+    const current = await lazyBroConfig().catch(() => null);
+    if (current?.localPeerId && normalizeUrl(current.hostBaseUrl) === normalizeUrl(LB_INTERNAL_URL)) {
+      const existing = await findLazyBroPeer(lb, current.localPeerId);
+      if (existing) return existing;
+    }
+
+    await lb.post('/api/peers', { action: 'setBaseUrl', baseUrl: LB_INTERNAL_URL });
+    const label = `lazybro-${projectName()}`;
+    const invite = await lb.post<{ inviteCode?: string; expiresAt?: string }>('/api/peers', {
+      action: 'createInvite',
+      label: `lb (${label})`,
+      quotaGb: 1,
+    });
+    if (!invite.data.inviteCode) {
+      throw new Error(`createInvite returned no inviteCode: ${invite.text.slice(0, 500)}`);
+    }
+    await lazyBroRequest<{ ok?: boolean; remoteLabel?: string }>('POST', '/api/pair', {
+      inviteCode: invite.data.inviteCode,
+      label,
+    });
+
+    const pairedConfig = await lazyBroConfig();
+    const peer = pairedConfig.localPeerId
+      ? await findLazyBroPeer(lb, pairedConfig.localPeerId)
+      : null;
+    if (!peer) {
+      const peers = (await listPeers(lb)).peers.map((row) => ({
+        id: row.id,
+        name: row.name,
+        kind: row.kind,
+        status: row.status,
+        remoteBaseUrl: row.remoteBaseUrl,
+        remotePeerId: row.remotePeerId,
+      }));
+      throw new Error(
+        'Pairing LazyBro did not produce an active LazyBro peer on lb ' +
+          `(localPeerId=${String(pairedConfig.localPeerId)}, hostBaseUrl=${String(pairedConfig.hostBaseUrl)}). ` +
+          `Peers: ${JSON.stringify(peers)}\n--- lazybro log ---\n${await serviceLogs('lazybro', 80)}`
+      );
+    }
+    return peer;
+  });
+}
+
+/** All object keys stored under the share dir's `objects/` root (relative keys). */
+export async function lazyBroStoredKeys(prefix?: string): Promise<string[]> {
+  const result = await execInService(
+    SERVICES.lazybro,
+    `find ${shQuote(LAZYBRO_OBJECTS_ROOT)} -type f 2>/dev/null | LC_ALL=C sort`,
+    { allowFailure: true }
+  );
+  const root = `${LAZYBRO_OBJECTS_ROOT}/`;
+  const keys = result.stdout
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((filePath) =>
+      filePath.startsWith(root) ? filePath.slice(root.length) : filePath
+    );
+  if (!prefix) return keys;
+  const normalized = prefix.replace(/^\/+|\/+$/g, '');
+  if (!normalized) return keys;
+  return keys.filter(
+    (key) => key === normalized || key.startsWith(`${normalized}/`)
+  );
+}
+
+/** Object keys stored under `prefix` whose keys end with `/` + objectKey suffix. */
+
+export function lazyBroObjectPath(objectKey: string): string {
+  return `${LAZYBRO_OBJECTS_ROOT}/${objectKey.replace(/^\/+/, '')}`;
+}
+
+export async function lazyBroReadText(objectKey: string): Promise<string> {
+  return readTextFile(SERVICES.lazybro, lazyBroObjectPath(objectKey));
+}
+
+export async function lazyBroFileHead(objectKey: string, bytes = 27): Promise<string> {
+  return fileHead(SERVICES.lazybro, lazyBroObjectPath(objectKey), bytes);
+}
+
+export async function lazyBroSha256(objectKey: string): Promise<string> {
+  return sha256InService(SERVICES.lazybro, lazyBroObjectPath(objectKey));
+}
+
+/** Files under the LazyBro share dir whose bytes contain `needle` (literal). */
+export async function lazyBroGrep(
+  needle: string,
+  root: string = LAZYBRO_OBJECTS_ROOT
+): Promise<string[]> {
+  const result = await execInService(
+    SERVICES.lazybro,
+    `grep -r -a -F -l ${shQuote(needle)} ${shQuote(root)} 2>/dev/null || true`,
+    { allowFailure: true }
+  );
+  return result.stdout
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Wait until a staged Bro run is delivered to LazyBro, driving `POST /api/sync`
+ * on the client instead of waiting for its 45 s poll timer.
+ */
+export async function waitForLazyBroDelivery(options: {
+  client: LbClient;
+  historyId: string;
+  timeoutMs?: number;
+}): Promise<LazyBroDeliveryHistory> {
+  const timeoutMs = options.timeoutMs ?? 120_000;
+  const deadline = Date.now() + timeoutMs;
+  let last: LazyBroDeliveryHistory | null = null;
+  let lastSyncAt = 0;
+  let lastSyncNote = '';
+
+  while (Date.now() < deadline) {
+    last = await options.client.getHistory(options.historyId);
+    const state = last.deliveryState ?? null;
+    if (last.deliveryError) {
+      throw new Error(
+        `LazyBro delivery failed for history ${options.historyId}: ${last.deliveryError}\n` +
+          `--- LazyBackup logOutput ---\n${last.logOutput ?? '(empty)'}`
+      );
+    }
+    if (state === 'failed') {
+      throw new Error(
+        `LazyBro delivery state is failed for history ${options.historyId}` +
+          (last.mailboxPending ? ' (still pending)' : '')
+      );
+    }
+    if (!last.mailboxPending && state === 'stored') return last;
+
+    if (Date.now() - lastSyncAt > 750) {
+      lastSyncAt = Date.now();
+      try {
+        const synced = await lazyBroSync();
+        lastSyncNote = synced.sync?.lastError ?? synced.sync?.lastSyncAt ?? '';
+      } catch (error) {
+        lastSyncNote = error instanceof Error ? error.message : String(error);
+      }
+    }
+    await sleep(300);
+  }
+
+  throw new Error(
+    `LazyBro delivery did not complete within ${timeoutMs}ms (history ${options.historyId}).\n` +
+      `mailboxPending=${String(last?.mailboxPending)} deliveryState=${String(last?.deliveryState)}\n` +
+      `last sync: ${lastSyncNote || '(none)'}\n` +
+      `--- LazyBackup logOutput ---\n${last?.logOutput ?? '(empty)'}\n` +
+      `--- lazybro log ---\n${await serviceLogs('lazybro', 100)}`
+  );
+}
+
+/**
+ * Restore a plain peer artifact from LazyBro: the first call queues a recall
+ * (202 + recallId), then we drive LazyBro sync passes until the retried
+ * restore succeeds (200).
+ */
+export async function restoreFromLazyBroWithRecall(options: {
+  client: LbClient;
+  historyId: string;
+  targetPath: string;
+  timeoutMs?: number;
+}): Promise<RecallRestore> {
+  const timeoutMs = options.timeoutMs ?? 120_000;
+  const body = { confirm: true, targetPath: options.targetPath, allowRetarget: true };
+  const apiPath = `/api/history/${options.historyId}/restore`;
+
+  const first = await options.client.post<
+    RestoreResponse & { status?: string; recallId?: string }
+  >(apiPath, body, { allowError: true });
+  if (first.status === 200 && first.data.success) {
+    return { firstStatus: 200, recallId: null, response: first.data };
+  }
+  if (first.status !== 202) {
+    throw new Error(
+      `restore(${options.historyId}) expected 202 (LazyBro recall) but got ${first.status}: ` +
+        `${first.text.slice(0, 800)}`
+    );
+  }
+  const waiting = first.data as unknown as {
+    status?: string;
+    recallId?: string;
+    message?: string;
+  };
+  if (waiting.status !== 'waiting' || !waiting.recallId) {
+    throw new Error(
+      `restore(${options.historyId}) returned 202 without a waiting recall: ${first.text}`
+    );
+  }
+
+  const deadline = Date.now() + timeoutMs;
+  let lastText = first.text;
+  let lastSyncNote = '';
+  while (Date.now() < deadline) {
+    try {
+      const synced = await lazyBroSync();
+      lastSyncNote = synced.sync?.lastError ?? '';
+    } catch (error) {
+      lastSyncNote = error instanceof Error ? error.message : String(error);
+    }
+    await sleep(400);
+
+    const retry = await options.client.post<RestoreResponse>(apiPath, body, { allowError: true });
+    lastText = retry.text;
+    if (retry.status === 200 && retry.data.success) {
+      return { firstStatus: 202, recallId: waiting.recallId, response: retry.data };
+    }
+    if (retry.status !== 202) {
+      throw new Error(
+        `restore retry for ${options.historyId} failed with ${retry.status}: ` +
+          `${retry.text.slice(0, 800)}`
+      );
+    }
+  }
+
+  throw new Error(
+    `LazyBro recall did not complete within ${timeoutMs}ms (history ${options.historyId}).\n` +
+      `last sync: ${lastSyncNote || '(none)'}\nlast response: ${lastText.slice(0, 800)}\n` +
+      `--- lazybro log ---\n${await serviceLogs('lazybro', 100)}`
+  );
+}
+
+/**
+ * Restore a deduplicated Bro run from LazyBro. Mirrors
+ * `restoreFromPeerDedupWithRecall` (src/lib/dedup.ts) but drives LazyBro's
+ * `POST /api/sync` to answer the queued pack recalls.
+ */
+export async function restoreFromLazyBroDedupWithRecall(options: {
+  client: LbClient;
+  historyId: string;
+  targetPath: string;
+  timeoutMs?: number;
+}): Promise<PeerRestoreResult> {
+  const timeoutMs = options.timeoutMs ?? 120_000;
+  const body = { confirm: true, targetPath: options.targetPath, allowRetarget: true };
+  const apiPath = `/api/history/${options.historyId}/restore`;
+
+  const first = await options.client.post<Record<string, unknown>>(apiPath, body, {
+    allowError: true,
+  });
+  if (first.status === 200 && first.data.success === true) {
+    return {
+      firstStatus: 200,
+      firstBody: first.data,
+      firstMessage: null,
+      recallId: null,
+      retries: 0,
+      response: first.data as PeerRestoreResult['response'],
+    };
+  }
+  if (first.status !== 202) {
+    throw new Error(
+      `restore(${options.historyId}) expected 202 (dedup pack recalls) but got ${first.status}: ` +
+        `${first.text.slice(0, 800)}`
+    );
+  }
+  const firstBody = first.data;
+  const firstMessage = typeof firstBody.message === 'string' ? firstBody.message : null;
+  const recallId = typeof firstBody.recallId === 'string' ? firstBody.recallId : null;
+
+  const deadline = Date.now() + timeoutMs;
+  let retries = 0;
+  let lastText = first.text;
+  let lastSync = '';
+  while (Date.now() < deadline) {
+    try {
+      const synced = await lazyBroSync();
+      lastSync = synced.sync?.lastError ?? '';
+    } catch (error) {
+      lastSync = error instanceof Error ? error.message : String(error);
+    }
+    await sleep(400);
+    const retry = await options.client.post<Record<string, unknown>>(apiPath, body, {
+      allowError: true,
+    });
+    retries += 1;
+    lastText = retry.text;
+    if (retry.status === 200 && retry.data.success === true) {
+      return {
+        firstStatus: 202,
+        firstBody,
+        firstMessage,
+        recallId,
+        retries,
+        response: retry.data as PeerRestoreResult['response'],
+      };
+    }
+    if (retry.status !== 202) {
+      throw new Error(
+        `restore retry for ${options.historyId} failed with ${retry.status}: ` +
+          `${retry.text.slice(0, 800)}`
+      );
+    }
+  }
+  throw new Error(
+    `LazyBro dedup pack recall restore did not complete within ${timeoutMs}ms ` +
+      `(history ${options.historyId}).\nlast sync: ${lastSync || '(none)'}\n` +
+      `last response: ${lastText.slice(0, 800)}\n--- lazybro log ---\n${await serviceLogs('lazybro', 100)}`
+  );
+}

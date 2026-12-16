@@ -1,8 +1,9 @@
 name: LazyBackup E2E
 
-# Builds LazyBackup from source (any repo/ref), starts the real test
-# environment (two LazyBackup instances, SSH servers, dind, MinIO, Postgres,
-# MariaDB) and runs every backup → restore scenario against it.
+# Builds LazyBackup (or layers onto a published base image), the real LazyBro
+# client from the fetched checkout, and the Playwright runner, starts the real
+# test environment (two LazyBackup instances, LazyBro, headless Chromium, SSH
+# servers, dind, MinIO, Postgres, MariaDB) and runs every scenario.
 #
 # Triggers:
 #   - manually (Actions → LazyBackup E2E → Run workflow)
@@ -81,7 +82,6 @@ jobs:
           ref: ${{ inputs.suite_ref || github.ref }}
 
       - name: Check out LazyBackup ${{ env.LB_REPO }}@${{ env.LB_REF }}
-        if: env.LBT_BASE_IMAGE == ''
         uses: actions/checkout@v4
         with:
           repository: ${{ env.LB_REPO }}
@@ -99,7 +99,6 @@ jobs:
         run: bunx tsc --noEmit
 
       - name: Snapshot LazyBackup source
-        if: env.LBT_BASE_IMAGE == ''
         run: LB_SOURCE="$GITHUB_WORKSPACE/lazybackup-src" bin/lbt fetch
 
       - name: Build images

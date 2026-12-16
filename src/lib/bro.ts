@@ -121,7 +121,7 @@ export async function listPeers(client: LbClient): Promise<PeersResponse> {
  * treat the peer as revoked. The lock is a directory on the host (shared by
  * every Bun test worker); stale locks older than 2 minutes are reclaimed.
  */
-async function withBroLock<T>(name: string, fn: () => Promise<T>): Promise<T> {
+export async function withBroLock<T>(name: string, fn: () => Promise<T>): Promise<T> {
   const root = path.join(os.tmpdir(), 'lbt-bro-locks');
   const lock = path.join(root, `${projectName()}-${name}`);
   await fs.mkdir(root, { recursive: true });

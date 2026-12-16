@@ -358,7 +358,11 @@ DELETE FROM items WHERE id > 2800;`,
       const configName = `dedup-ret-${id}`;
       const manifestName = `${configName}.tar.gz.chunks.json`;
 
-      await createDataset(SERVICES.lb, source);
+      // The source holds one file that every run replaces with fresh random
+      // bytes. Every run's archive is therefore all-new chunks, so each run
+      // gets its own pack and a pack from a pruned version becomes fully dead
+      // (no chunk-boundary shift can spread it into a later run's live pack).
+      await writeRandomFile(SERVICES.lb, `${source}/fresh.bin`, 1572864);
       const config = await lb.createBackup(
         localPathDedupInput({
           name: configName,
@@ -376,8 +380,8 @@ DELETE FROM items WHERE id > 2800;`,
       let deadPackIds: string[] = [];
 
       for (let index = 1; index <= 4; index += 1) {
-        // Every run gets a fresh 1.5 MiB incompressible payload so each run
-        // adds its own chunks (plus the unchanged dataset chunks in pack 1).
+        // Each run overwrites fresh.bin with new random bytes, so all of its
+        // archive chunks are new and land in that run's own pack.
         await writeRandomFile(SERVICES.lb, `${source}/fresh.bin`, 1572864);
         manifestsBeforeRun.push(await manifest(SERVICES.lb, source));
 

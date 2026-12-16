@@ -28,6 +28,8 @@ export function projectName(): string {
 export const SERVICES = {
   lb: 'lb',
   lbPeer: 'lb-peer',
+  lazybro: 'lazybro',
+  playwright: 'playwright',
   sshA: 'ssh-a',
   sshB: 'ssh-b',
   sshDocker: 'ssh-docker',

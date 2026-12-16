@@ -1,19 +1,24 @@
 # lb-test-suite
 
 End-to-end tests for [LazyBackup](../lazybackup). The suite builds LazyBackup
-from source, starts a real Docker environment (two LazyBackup instances, SSH
-servers, a nested Docker daemon, MinIO, PostgreSQL and MariaDB), and verifies
-backup + restore with real transfers and byte-level tree manifests.
+from source (and its real LazyBro agent from `bro/`), starts a real Docker
+environment (two LazyBackup instances, a LazyBro client, headless Chromium,
+SSH servers, a nested Docker daemon, MinIO, PostgreSQL and MariaDB), and
+verifies backup + restore (and key dedup UI flows in a real browser) with real
+transfers and byte-level tree manifests.
 
 ```
 LazyBackup source ──fetch──▶ .work/lazybackup ──docker build──▶ lbt-lazybackup:dev
-                                                                    │
+                                                                 lbt-lazybro:dev
+                                                                 lbt-playwright:dev
                        env/compose.yml ─────────────────────────────┤
                        lb, lb-peer  (published on 127.0.0.1:ephemeral)
+                       lazybro (127.0.0.1 only, in-container API)
+                       playwright (published on 127.0.0.1:ephemeral)
                        ssh-a, ssh-b, ssh-docker, dind
                        minio + minio-init, postgres, mariadb
                                                                     │
-                       bun test ──HTTP (/api/*)─────────────────────▶┘
+                       bun test ──HTTP (/api/*) + WebSocket ────────▶┘
 ```
 
 ## Requirements
@@ -62,8 +67,10 @@ Keep the environment after `all` fails with `LBT_KEEP=1 bin/lbt all`.
 |---|---|---|
 | `LB_SOURCE` | `/home/cnk/L/lazybackup` | Local git checkout **or** a git URL |
 | `LB_REF` | *(empty)* | Branch/tag/sha for URL sources (ignored for local paths) |
-| `LBT_IMAGE` | *(empty)* | Skip the build and use this image as-is (it must already contain the docker CLI and DB clients) |
-| `LBT_BASE_IMAGE` | *(empty)* | Skip the source build and layer the test tools onto a published image (e.g. `ghcr.io/ceneka/lazybackup:latest`) |
+| `LBT_IMAGE` | *(empty)* | Skip the LazyBackup build and use this image as-is (it must already contain the docker CLI and DB clients) |
+| `LBT_BASE_IMAGE` | *(empty)* | Skip the LazyBackup source build and layer the test tools onto a published image (e.g. `ghcr.io/ceneka/lazybackup:latest`) |
+| `LBT_LAZYBRO_IMAGE` | *(empty)* | Skip the LazyBro build and use this image as-is (compose default is `lbt-lazybro:dev`) |
+| `LBT_PLAYWRIGHT_IMAGE` | *(empty)* | Skip the Playwright runner build and use this image as-is (compose default is `lbt-playwright:dev`) |
 | `LBT_PROJECT` | `lbt` | Compose project name; gives each environment its own containers, network and volumes |
 | `LBT_PASSWORD` | `lbt-test-password-123` | App password the tests set/log in with |
 | `LBT_KEEP` | `0` | `1` keeps the environment after `bin/lbt all` |
@@ -90,9 +97,11 @@ LBT_PROJECT=lbt-a bin/lbt down
 LBT_PROJECT=lbt-b bin/lbt down
 ```
 
-Everything is namespaced by the compose project. Only `lb`/`lb-peer` publish
-ports, each bound to `127.0.0.1` on an ephemeral host port; tests discover them
-with `docker compose port`.
+Everything is namespaced by the compose project. Only `lb`, `lb-peer` and
+`playwright` publish ports, each bound to `127.0.0.1` on an ephemeral host
+port; tests discover them with `docker compose port`. `lazybro` binds
+`127.0.0.1` inside its own container and never publishes a host port, so its
+local API is called through `docker compose exec`.
 
 ## Services and fixtures
 
@@ -100,6 +109,8 @@ with `docker compose port`.
 |---|---|
 | `lb` | Main LazyBackup instance. Volumes: `lb-data` → `/app/data`, `lb-backups` → `/backups`, `lb-src` → `/data`, `docker-tmp` → `/tmp` |
 | `lb-peer` | Second instance for Bro Space scenarios; own data/backups/source volumes and the shared `docker-tmp` |
+| `lazybro` | Real LazyBro client from the fetched LazyBackup checkout's `bro/` folder (image `lbt-lazybro:dev`). Runs headless (`LAZYBRO_UPDATE_CHECK=0`, `LAZYBRO_AUTOSTART=1`), binds `127.0.0.1:3789` inside the container, stores its config in `lazybro-data` → `/data` and friend objects in `lazybro-share` → `/share`. Tests drive it via `src/lib/lazybro.ts` (`docker compose exec` + its local API) and stop/start it to hold mailbox runs in `waiting` deterministically |
+| `playwright` | Headless Chromium remote server: official `mcr.microsoft.com/playwright:v1.66.0-noble` image plus `playwright@1.66.0` (image `lbt-playwright:dev`), running `playwright run-server --port 3001 --host 0.0.0.0`. The `playwright-core` devDependency is pinned to the same `1.66.0`; tests connect over `ws://127.0.0.1:<published>/` and the browser opens `http://lb:3000` on the compose network (`src/lib/browser.ts`) |
 | `ssh-a`, `ssh-b` | Alpine sshd endpoints. Root login by the generated key; user `lbt` / password `lbtpass` for password-only tests. rsync, scp, git, sqlite, psql, mariadb clients |
 | `ssh-docker` | Same image, with `DOCKER_HOST=tcp://dind:2375` for remote `docker_volume` / `docker exec` database scenarios. Shares `docker-tmp` with `dind` |
 | `dind` | `docker:27-dind`, privileged, no TLS, joined to the internal LAN + a dind-only egress network. Its `/tmp` is the shared `docker-tmp` volume |
@@ -135,7 +146,27 @@ the daemon.
 
 When `LBT_IMAGE` is set, the suite uses it as-is (no CLI/client overlay), so
 Docker-volume and native database scenarios may be unavailable — the core path
-scenarios do not need them.
+scenarios do not need them. It only skips the LazyBackup image; `build.sh`
+still builds `lbt-lazybro:dev` from `.work/lazybackup/bro` and
+`lbt-playwright:dev` unless `LBT_LAZYBRO_IMAGE` / `LBT_PLAYWRIGHT_IMAGE` are
+set.
+
+### LazyBro and Playwright images
+
+- `env/images/lazybro/Dockerfile` builds the real LazyBro client from
+  `.work/lazybackup/bro` on `oven/bun:1.4.5-alpine` (the Bun pinned in
+  LazyBackup's Dockerfile/CI; bump both together). `scripts/build.sh` fails
+  clearly if the snapshot is missing; `LBT_LAZYBRO_IMAGE` skips the build and
+  uses an existing image as-is.
+- The official Playwright image ships the browsers but not the `playwright`
+  npm package, and the compose network is internal (no egress), so
+  `npx -y playwright@<version>` cannot fetch it at runtime.
+  `env/images/playwright/Dockerfile` starts from the pinned official tag
+  `mcr.microsoft.com/playwright:v1.66.0-noble`, installs
+  `playwright@1.66.0` during the build, and the compose service runs
+  `playwright run-server --port 3001 --host 0.0.0.0`. Keep the image tag, the
+  package version in that Dockerfile and `playwright-core` in `package.json`
+  pinned to the same version.
 
 ### MinIO image note
 
@@ -191,8 +222,9 @@ the failure message.
 Every scenario drives LazyBackup only through its HTTP API, then checks the
 **content** that came back: full manifests (path, type, mode, size, sha256,
 symlink target), database checksums over ordered queries, git refs + `git fsck`,
-age headers and out-of-band decryption. A full run is 140 tests in ~12 minutes
-(139 pass, 1 skipped: the recovery-kit case that needs a fixed instance URL).
+age headers and out-of-band decryption. A full run is 146 tests (145 pass, 1
+skipped: the recovery-kit case that needs a fixed instance URL). UI failures
+save a screenshot under `.work/artifacts/`.
 
 | Files | Group | Covers |
 |---|---|---|
@@ -207,6 +239,8 @@ age headers and out-of-band decryption. A full run is 140 tests in ~12 minutes
 | `80`–`90` | v0.8 features | archive integrity checks (streaming self-test, S3 checksum + size, remote sha256), Prometheus `/api/metrics` with a `read_only` token, per-backup bandwidth limit, smart (GFS) version retention, linked copies (trigger, restore, API rules), cancel + run time limit, restore records, superseded artifacts, instance passphrase at save time, Postgres in-place restore, ops surface (settings validation, status queue/disk, maintenance pass) |
 | `91`–`93` | v0.8 lifecycle / preview / update | post-backup and on-failure commands (documented `LB_*` environment, failing hook keeps the run successful, cancel skips on-failure, `remote_exec` required to set them), retention preview (count/GFS/off overrides, invalid 400, read-only GET, S3 listing, a run matching the predicted deletion set), update-check surface with `DISABLE_UPDATE_CHECK` (version/status/metrics, session-only) |
 | `94`–`97` | deduplicated storage | local path versioned (`enableDedup`) with `.lazybackup-chunks/{packs,index}`, chunk reuse across runs, both versions restore and download is a valid `.tar.gz`; deduplicated PostgreSQL dump with shared chunks and older-version restore; version retention (keep 2) + chunk GC (files backdated past the 1 h grace) pruning manifests/dead packs while kept versions restore; encrypted SSH and S3 destinations (age packs/indexes, out-of-band decrypted S3 download); Bro Space mailbox delivery progress, ciphertext on the peer, 3 incremental objects on a second run, whole-pack recall restore (202 `X of Y packs` → 200); guards (`lazybackup_instance` 400, non-normalized server/S3 paths 400, PUT dedup forces `deleteExtraneous` false) |
+| `98` | LazyBro client | real LazyBro from `bro/` paired to lb; plain versioned mailbox backup stays `waiting` while LazyBro is stopped → sync → `stored`, age ciphertext on LazyBro, recall restore (202 → 200) byte for byte; dedup to LazyBro: waiting progress, 3 incremental objects on a small change, version retention (keep 2) prunes the oldest manifest on LazyBro after sync while kept runs' packs stay, both kept versions restore after whole-pack recalls (202 `X of Y packs` → 200) |
+| `99` | dedup UI (real browser) | headless Chromium via the Playwright service: `/backups/new` dedup checkbox + hint, local/SSH mirror hint, checking dedup hides and forces off `#deleteExtraneous`, instance source disables dedup with the "Not available…" text; edit form saves dedup on a path backup (`enableDedup: true`, `deleteExtraneous: false`); backup detail shows `Storage: Deduplicated (chunks)`; history detail of a waiting dedup Bro run shows `N of M files delivered` (M ≥ 3) then `Stored on <friend>'s LazyBro.` after LazyBro syncs and the page reloads |
 
 Group helpers live in `src/lib/<group>.ts` (dedup helpers in `src/lib/dedup.ts`). Background research used to write
 the scenarios: `docs/api-contracts.md` (exact payloads, verified against the

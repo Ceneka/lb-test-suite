@@ -70,6 +70,80 @@ services:
       - peer-src:/data
       - docker-tmp:/tmp
 
+  # ---- Real LazyBro client ---------------------------------------------------
+  # Outbound-only agent from LazyBro's `bro/` source, built by scripts/build.sh
+  # from `.work/lazybackup/bro` as `lbt-lazybro:dev` (override with
+  # LBT_LAZYBRO_IMAGE). Binds 127.0.0.1 inside its own container, so scenarios
+  # call its local API with `execInService` and stop/start it to hold mailbox
+  # delivery in the waiting state deterministically.
+  lazybro:
+    image: ${LBT_LAZYBRO_IMAGE:-lbt-lazybro:dev}
+    restart: "no"
+    environment:
+      LAZYBRO_DATA_DIR: /data
+      LAZYBRO_SHARE_DIR: /share
+      LAZYBRO_PORT: "3789"
+      LAZYBRO_UPDATE_CHECK: "0"
+      LAZYBRO_AUTOSTART: "1"
+    volumes:
+      - lazybro-data:/data
+      - lazybro-share:/share
+    healthcheck:
+      test:
+        - CMD
+        - bun
+        - -e
+        - |
+          (async () => {
+            const fs = require('node:fs');
+            let cfg;
+            try { cfg = JSON.parse(fs.readFileSync('/data/config.json', 'utf8')); } catch { process.exit(1); }
+            if (!cfg.localApiToken) process.exit(1);
+            try {
+              const res = await fetch('http://127.0.0.1:' + (cfg.port || 3789) + '/api/health', {
+                headers: { 'X-LazyBro-Token': cfg.localApiToken },
+                signal: AbortSignal.timeout(3000),
+              });
+              const body = await res.json();
+              process.exit(res.ok && body && body.ok === true ? 0 : 1);
+            } catch { process.exit(1); }
+          })();
+      interval: 2s
+      timeout: 5s
+      start_period: 5s
+      retries: 30
+
+  # ---- Headless Chromium for real-UI checks ----------------------------------
+  # Official Playwright image; tests connect with playwright-core pinned to the
+  # exact same version (package.json) over ws://127.0.0.1:<published port>/.
+  # The browser itself opens http://lb:3000 on the compose network.
+  playwright:
+    image: ${LBT_PLAYWRIGHT_IMAGE:-lbt-playwright:dev}
+    restart: "no"
+    command:
+      - playwright
+      - run-server
+      - --port
+      - "3001"
+      - --host
+      - 0.0.0.0
+    networks:
+      - default
+      - frontend
+    ports:
+      - "127.0.0.1:0:3001"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - |
+          fetch('http://127.0.0.1:3001/').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))
+      interval: 3s
+      timeout: 5s
+      start_period: 5s
+      retries: 30
+
   # ---- SSH endpoints ---------------------------------------------------------
   ssh-a:
     image: lbt-sshd:dev
@@ -288,6 +362,8 @@ volumes:
   peer-data:
   peer-backups:
   peer-src:
+  lazybro-data:
+  lazybro-share:
   ssh-a-data:
   ssh-b-data:
   ssh-docker-data:
