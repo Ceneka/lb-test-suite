@@ -191,8 +191,8 @@ the failure message.
 Every scenario drives LazyBackup only through its HTTP API, then checks the
 **content** that came back: full manifests (path, type, mode, size, sha256,
 symlink target), database checksums over ordered queries, git refs + `git fsck`,
-age headers and out-of-band decryption. A full run is 131 tests in ~11 minutes
-(130 pass, 1 skipped: the recovery-kit case that needs a fixed instance URL).
+age headers and out-of-band decryption. A full run is 140 tests in ~12 minutes
+(139 pass, 1 skipped: the recovery-kit case that needs a fixed instance URL).
 
 | Files | Group | Covers |
 |---|---|---|
@@ -206,8 +206,9 @@ age headers and out-of-band decryption. A full run is 131 tests in ~11 minutes
 | `70`–`74` | auth / notify | session, CSRF, 415, logout; API tokens (`read_only`, `remote_exec`, `authorize_keys`); failure webhook + success ping (receiver service `webhook`); authorize-key with a real SSH login; MCP `tools/list` per permission |
 | `80`–`90` | v0.8 features | archive integrity checks (streaming self-test, S3 checksum + size, remote sha256), Prometheus `/api/metrics` with a `read_only` token, per-backup bandwidth limit, smart (GFS) version retention, linked copies (trigger, restore, API rules), cancel + run time limit, restore records, superseded artifacts, instance passphrase at save time, Postgres in-place restore, ops surface (settings validation, status queue/disk, maintenance pass) |
 | `91`–`93` | v0.8 lifecycle / preview / update | post-backup and on-failure commands (documented `LB_*` environment, failing hook keeps the run successful, cancel skips on-failure, `remote_exec` required to set them), retention preview (count/GFS/off overrides, invalid 400, read-only GET, S3 listing, a run matching the predicted deletion set), update-check surface with `DISABLE_UPDATE_CHECK` (version/status/metrics, session-only) |
+| `94`–`97` | deduplicated storage | local path versioned (`enableDedup`) with `.lazybackup-chunks/{packs,index}`, chunk reuse across runs, both versions restore and download is a valid `.tar.gz`; deduplicated PostgreSQL dump with shared chunks and older-version restore; version retention (keep 2) + chunk GC (files backdated past the 1 h grace) pruning manifests/dead packs while kept versions restore; encrypted SSH and S3 destinations (age packs/indexes, out-of-band decrypted S3 download); Bro Space mailbox delivery progress, ciphertext on the peer, 3 incremental objects on a second run, whole-pack recall restore (202 `X of Y packs` → 200); guards (`lazybackup_instance` 400, non-normalized server/S3 paths 400, PUT dedup forces `deleteExtraneous` false) |
 
-Group helpers live in `src/lib/<group>.ts`. Background research used to write
+Group helpers live in `src/lib/<group>.ts` (dedup helpers in `src/lib/dedup.ts`). Background research used to write
 the scenarios: `docs/api-contracts.md` (exact payloads, verified against the
 Zod schemas) and `docs/runtime-requirements.md` (runtime tools, guards and the
 scenario catalog with P0/P1/P2 ids).
