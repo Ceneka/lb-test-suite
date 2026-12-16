@@ -243,7 +243,7 @@ describe('53 disaster recovery via vault export', () => {
         const missing = await peer.get(`/api/history/${run.id}`, { allowError: true });
         expect(missing.status).toBe(404);
         const restoreAttempt = await peer.post(
-          `/api/history/${run.id}/restore`,
+          `/api/history/${run.id}/restore?wait=1`,
           { confirm: true },
           { allowError: true }
         );

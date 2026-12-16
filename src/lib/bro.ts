@@ -302,7 +302,7 @@ export async function restoreFromPeerWithRecall(options: {
 }): Promise<RecallRestore> {
   const timeoutMs = options.timeoutMs ?? 120_000;
   const body = { confirm: true, targetPath: options.targetPath, allowRetarget: true };
-  const path = `/api/history/${options.historyId}/restore`;
+  const path = `/api/history/${options.historyId}/restore?wait=1`;
 
   const first = await options.client.post<RestoreResponse & { status?: string; recallId?: string }>(
     path,

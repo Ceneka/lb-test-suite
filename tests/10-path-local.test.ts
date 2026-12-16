@@ -228,7 +228,7 @@ describe('10 path local', () => {
     );
     const run = await lb.runBackupToCompletion(config.id, { timeoutMs: RUN_TIMEOUT_MS });
 
-    const res = await lb.post(`/api/history/${run.id}/restore`, {}, { allowError: true });
+    const res = await lb.post(`/api/history/${run.id}/restore?wait=1`, {}, { allowError: true });
     expect(res.status).toBe(400);
     expect((res.data as { error?: string }).error).toContain('confirm=true');
   }, TEST_TIMEOUT_MS);

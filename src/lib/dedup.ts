@@ -254,7 +254,7 @@ export async function restoreFromPeerDedupWithRecall(options: {
 }): Promise<PeerRestoreResult> {
   const timeoutMs = options.timeoutMs ?? 120_000;
   const body = { confirm: true, targetPath: options.targetPath, allowRetarget: true };
-  const path = `/api/history/${options.historyId}/restore`;
+  const path = `/api/history/${options.historyId}/restore?wait=1`;
 
   const first = await options.client.post<Record<string, unknown>>(path, body, {
     allowError: true,

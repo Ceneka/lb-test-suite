@@ -132,7 +132,7 @@ describe('11 versioning + version retention', () => {
 
       // Restoring a pruned version fails clearly and writes nothing.
       const prunedRestore = await lb.post(
-        `/api/history/${run1.id}/restore`,
+        `/api/history/${run1.id}/restore?wait=1`,
         { confirm: true, allowRetarget: true, targetPath: prunedRestoreTarget },
         { allowError: true }
       );

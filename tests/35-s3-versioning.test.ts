@@ -159,7 +159,7 @@ describe('35 s3 versioning and version retention', () => {
 
       // Restoring the pruned run is refused...
       const refused = await lb.post(
-        `/api/history/${run1.id}/restore`,
+        `/api/history/${run1.id}/restore?wait=1`,
         { confirm: true, targetPath: restoredV2, allowRetarget: true },
         { allowError: true }
       );

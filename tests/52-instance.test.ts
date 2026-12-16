@@ -191,7 +191,7 @@ describe('52 instance meta-backup', () => {
 
       // Instance archives are not restorable through the history restore API.
       const refused = await lb.post(
-        `/api/history/${run.id}/restore`,
+        `/api/history/${run.id}/restore?wait=1`,
         { confirm: true },
         { allowError: true }
       );

@@ -94,7 +94,7 @@ describe('86 restore records', () => {
         targetPath?: string;
         restoreId?: string;
         log?: string;
-      }>(`/api/history/${runId}/restore`, {
+      }>(`/api/history/${runId}/restore?wait=1`, {
         confirm: true,
         allowRetarget: true,
         targetPath: restoreTarget,
@@ -155,7 +155,7 @@ describe('86 restore records', () => {
       // restore pipeline, after the running row exists: that is the failure
       // path we want recorded (a request-level 400 would have no row).
       const refused = await lb.post<{ error?: string }>(
-        `/api/history/${runId}/restore`,
+        `/api/history/${runId}/restore?wait=1`,
         {
           confirm: true,
           allowRetarget: true,

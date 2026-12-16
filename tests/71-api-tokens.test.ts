@@ -429,7 +429,7 @@ describe('71 API tokens', () => {
         lb.baseUrl,
         token,
         'POST',
-        `/api/history/${baseRun.id}/restore`,
+        `/api/history/${baseRun.id}/restore?wait=1`,
         { confirm: true, targetPath: retargetPath }
       );
       expect(retargeted.status).toBe(403);
@@ -441,7 +441,7 @@ describe('71 API tokens', () => {
         lb.baseUrl,
         token,
         'POST',
-        `/api/history/${baseRun.id}/restore`,
+        `/api/history/${baseRun.id}/restore?wait=1`,
         { confirm: true, allowRetarget: true }
       );
       expect(allowRetargetOnly.status).toBe(403);
@@ -452,7 +452,7 @@ describe('71 API tokens', () => {
         lb.baseUrl,
         token,
         'POST',
-        `/api/history/${baseRun.id}/restore`,
+        `/api/history/${baseRun.id}/restore?wait=1`,
         { confirm: true }
       );
       expect(inPlace.status).toBe(200);
@@ -462,7 +462,7 @@ describe('71 API tokens', () => {
       // The running-system guard applies to the browser session too: an exact
       // `/etc` on ssh-a is refused before anything is written.
       const refused = await lb.post<{ error?: string }>(
-        `/api/history/${baseRun.id}/restore`,
+        `/api/history/${baseRun.id}/restore?wait=1`,
         {
           confirm: true,
           allowRetarget: true,

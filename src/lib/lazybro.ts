@@ -427,7 +427,7 @@ export async function restoreFromLazyBroWithRecall(options: {
 }): Promise<RecallRestore> {
   const timeoutMs = options.timeoutMs ?? 120_000;
   const body = { confirm: true, targetPath: options.targetPath, allowRetarget: true };
-  const apiPath = `/api/history/${options.historyId}/restore`;
+  const apiPath = `/api/history/${options.historyId}/restore?wait=1`;
 
   const first = await options.client.post<
     RestoreResponse & { status?: string; recallId?: string }
@@ -497,7 +497,7 @@ export async function restoreFromLazyBroDedupWithRecall(options: {
 }): Promise<PeerRestoreResult> {
   const timeoutMs = options.timeoutMs ?? 120_000;
   const body = { confirm: true, targetPath: options.targetPath, allowRetarget: true };
-  const apiPath = `/api/history/${options.historyId}/restore`;
+  const apiPath = `/api/history/${options.historyId}/restore?wait=1`;
 
   const first = await options.client.post<Record<string, unknown>>(apiPath, body, {
     allowError: true,

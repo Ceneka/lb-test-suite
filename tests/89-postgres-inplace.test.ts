@@ -151,7 +151,7 @@ VALUES (99999, 'extra row', NULL, 1, NULL, timestamptz '2024-06-01 00:00:00+00')
         database?: string;
         log?: string;
         restoreId?: string;
-      }>(`/api/history/${runId}/restore`, { confirm: true });
+      }>(`/api/history/${runId}/restore?wait=1`, { confirm: true });
       expect(restored.status).toBe(200);
       expect(restored.data.success).toBe(true);
       expect(restored.data.database).toBe(database);

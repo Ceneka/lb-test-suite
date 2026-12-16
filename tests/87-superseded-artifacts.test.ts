@@ -84,7 +84,7 @@ describe('87 superseded artifacts', () => {
 
       // Restoring the superseded run is refused with the reason.
       const refusedRestore = await lb.post<{ error?: string }>(
-        `/api/history/${first.id}/restore`,
+        `/api/history/${first.id}/restore?wait=1`,
         { confirm: true, volumeName: volume, allowRetarget: false },
         { allowError: true }
       );

@@ -460,7 +460,7 @@ DELETE FROM items WHERE id > 2800;`,
 
       // Pruned version 1 is refused; kept v3 and v4 restore byte-for-byte.
       const refused = await lb.post(
-        `/api/history/${run1!.id}/restore`,
+        `/api/history/${run1!.id}/restore?wait=1`,
         {
           confirm: true,
           allowRetarget: true,

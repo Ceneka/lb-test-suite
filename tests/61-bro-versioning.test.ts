@@ -131,7 +131,7 @@ describe('61 bro versioning', () => {
       );
 
       const refused = await lb.post(
-        `/api/history/${run1.id}/restore`,
+        `/api/history/${run1.id}/restore?wait=1`,
         { confirm: true, targetPath: `/data/bro-superseded-restore-${id}`, allowRetarget: true },
         { allowError: true }
       );
@@ -227,7 +227,7 @@ describe('61 bro versioning', () => {
 
       // A pruned version cannot be restored...
       const refused = await lb.post(
-        `/api/history/${run1.id}/restore`,
+        `/api/history/${run1.id}/restore?wait=1`,
         { confirm: true, targetPath: `/data/bro-pruned-${id}`, allowRetarget: true },
         { allowError: true }
       );

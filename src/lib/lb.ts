@@ -112,6 +112,24 @@ export type WaitForRunOptions = {
   onPoll?: (entry: HistoryEntry) => void;
 };
 
+export type SseEvent = {
+  /** SSE `event:` name (e.g. `backup.started`, `run.progress`). */
+  event: string;
+  /** Parsed JSON `data:` payload (or raw text when it is not JSON). */
+  data: unknown;
+};
+
+export type EventStreamHandle = {
+  /** Every event received so far, in arrival order. */
+  events: SseEvent[];
+  /** Wait until an event matching `predicate` has been received. */
+  waitFor(
+    predicate: (event: SseEvent) => boolean,
+    options?: { timeoutMs?: number; pollMs?: number }
+  ): Promise<SseEvent>;
+  close(): Promise<void>;
+};
+
 const SESSION_COOKIE = 'lb_session';
 
 export class LbClient {
@@ -398,7 +416,7 @@ export class LbClient {
         volumeName?: string;
         database?: string;
         log?: string;
-      }>(`/api/history/${historyId}/restore`, body);
+      }>(`/api/history/${historyId}/restore?wait=1`, body);
       if (!res.data?.success) {
         throw new Error(`restore(${historyId}) returned no success: ${res.text}`);
       }
@@ -451,6 +469,92 @@ export class LbClient {
       bytes: new Uint8Array(await response.arrayBuffer()),
       filename: match?.[1] ?? null,
       contentType: response.headers.get('content-type'),
+    };
+  }
+
+  /**
+   * Open the `/api/events` SSE stream with this client's session cookie.
+   * Resolves once the response headers arrive; events accumulate in `events`
+   * and can be awaited with `waitFor`. Call `close()` when done.
+   */
+  async openEvents(): Promise<EventStreamHandle> {
+    const controller = new AbortController();
+    const headers = new Headers({ Accept: 'text/event-stream' });
+    if (this.cookies.size > 0) {
+      headers.set(
+        'Cookie',
+        [...this.cookies.entries()].map(([name, value]) => `${name}=${value}`).join('; ')
+      );
+    }
+    const response = await fetch(`${this.baseUrl}/api/events`, {
+      headers,
+      signal: controller.signal,
+    });
+    if (!response.ok || !response.body) {
+      controller.abort();
+      const text = await response.text().catch(() => '');
+      throw new LbApiError('GET', '/api/events', response.status, text, text);
+    }
+
+    const events: SseEvent[] = [];
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    const pump = (async () => {
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let boundary = buffer.indexOf('\n\n');
+          while (boundary !== -1) {
+            const block = buffer.slice(0, boundary);
+            buffer = buffer.slice(boundary + 2);
+            boundary = buffer.indexOf('\n\n');
+            let eventName = 'message';
+            const dataLines: string[] = [];
+            for (const line of block.split('\n')) {
+              if (line.startsWith(':')) continue;
+              if (line.startsWith('event:')) eventName = line.slice(6).trim();
+              else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
+            }
+            if (dataLines.length === 0) continue;
+            const raw = dataLines.join('\n');
+            let data: unknown = raw;
+            try {
+              data = JSON.parse(raw);
+            } catch {
+              // keep the raw text
+            }
+            events.push({ event: eventName, data });
+          }
+        }
+      } catch {
+        // Aborted on close() or the server ended the stream.
+      }
+    })();
+
+    return {
+      events,
+      async waitFor(predicate, options = {}) {
+        const limit = options.timeoutMs ?? 30_000;
+        const pollMs = options.pollMs ?? 25;
+        const deadline = Date.now() + limit;
+        while (Date.now() < deadline) {
+          const found = events.find(predicate);
+          if (found) return found;
+          await sleep(pollMs);
+        }
+        throw new Error(
+          `Timed out after ${limit}ms waiting for an SSE event ` +
+            `(${events.length} received, last: ${JSON.stringify(events.slice(-10))})`
+        );
+      },
+      async close() {
+        controller.abort();
+        await reader.cancel().catch(() => {});
+        await pump.catch(() => {});
+      },
     };
   }
 

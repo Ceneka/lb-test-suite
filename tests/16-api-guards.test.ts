@@ -212,7 +212,7 @@ describe('16 API guards', () => {
       ];
       for (const targetPath of forbiddenTargets) {
         const res = await lb.post(
-          `/api/history/${run.id}/restore`,
+          `/api/history/${run.id}/restore?wait=1`,
           { confirm: true, allowRetarget: true, targetPath },
           { allowError: true }
         );
@@ -226,7 +226,7 @@ describe('16 API guards', () => {
 
       // `..` / `.` segments are refused before any write (normalized paths only).
       const unnormalized = await lb.post(
-        `/api/history/${run.id}/restore`,
+        `/api/history/${run.id}/restore?wait=1`,
         { confirm: true, allowRetarget: true, targetPath: '/backups/x/../y' },
         { allowError: true }
       );

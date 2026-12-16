@@ -67,7 +67,7 @@ describe('25 restore retarget', () => {
       // requires allowRetarget for a different directory) is not the one that
       // answers first.
       const denied = await lb.post<{ error?: string }>(
-        `/api/history/${run.id}/restore`,
+        `/api/history/${run.id}/restore?wait=1`,
         {
           confirm: true,
           allowRetarget: false,
