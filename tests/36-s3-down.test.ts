@@ -94,6 +94,7 @@ describe('36 s3 endpoint down', () => {
         schedule: '0 3 * * *',
         enabled: false,
         enableEncryption: false,
+        enableDedup: false,
         deleteExtraneous: false,
         enableVersioning: false,
         enableFileRetention: false,
