@@ -92,6 +92,7 @@ function volumeConfig(options: {
     schedule: '0 3 * * *',
     enabled: false,
     enableEncryption: false,
+    enableDedup: false,
     deleteExtraneous: false,
     enableVersioning: false,
     enableFileRetention: false,

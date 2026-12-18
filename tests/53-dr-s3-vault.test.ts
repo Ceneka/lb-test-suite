@@ -91,6 +91,7 @@ function encryptedS3BackupInput(options: {
     schedule: '0 3 * * *',
     enabled: false,
     enableEncryption: true,
+    enableDedup: false,
     deleteExtraneous: false,
     enableVersioning: false,
     enableFileRetention: false,

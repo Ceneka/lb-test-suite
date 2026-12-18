@@ -90,6 +90,7 @@ export function pathBackupInput(options: PathBackupOptions): Record<string, unkn
     schedule: '0 3 * * *',
     enabled: false,
     enableEncryption: false,
+    enableDedup: false,
     deleteExtraneous: options.deleteExtraneous ?? false,
     enableVersioning: options.enableVersioning ?? false,
     versionsToKeep: options.versionsToKeep ?? 5,

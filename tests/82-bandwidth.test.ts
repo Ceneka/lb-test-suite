@@ -136,6 +136,7 @@ describe('82 bandwidth limit', () => {
         schedule: '0 3 * * *',
         enabled: false,
         enableEncryption: false,
+        enableDedup: false,
         deleteExtraneous: false,
         enableVersioning: false,
         enableFileRetention: false,

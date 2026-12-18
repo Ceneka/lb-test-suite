@@ -129,6 +129,7 @@ function postgresConfig(options: {
     schedule: '0 3 * * *',
     enabled: false,
     enableEncryption: false,
+    enableDedup: false,
     enableVersioning: false,
     enableFileRetention: false,
   };

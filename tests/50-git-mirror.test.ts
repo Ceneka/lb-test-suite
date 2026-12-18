@@ -99,6 +99,7 @@ function gitBackupInput(options: {
     schedule: '0 3 * * *',
     enabled: false,
     enableEncryption: false,
+    enableDedup: false,
     deleteExtraneous: false,
     enableVersioning: true,
     versionsToKeep: 10,

@@ -466,6 +466,7 @@ export function peerBackupInput(options: {
     schedule: '0 3 * * *',
     enabled: false,
     enableEncryption: false,
+    enableDedup: false,
     deleteExtraneous: false,
     enableVersioning: options.versioning ?? false,
     versionsToKeep: options.versionsToKeep ?? 5,

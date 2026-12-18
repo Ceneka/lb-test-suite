@@ -48,6 +48,7 @@ function baseBackupInput(input: Record<string, unknown> & { name: string }) {
     schedule: '0 3 * * *',
     enabled: false,
     enableEncryption: false,
+    enableDedup: false,
     deleteExtraneous: false,
     enableVersioning: false,
     enableFileRetention: false,

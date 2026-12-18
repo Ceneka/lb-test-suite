@@ -71,6 +71,7 @@ describe('41 docker volume on the LazyBackup host', () => {
         schedule: '0 3 * * *',
         enabled: false,
         enableEncryption: false,
+        enableDedup: false,
         deleteExtraneous: false,
         enableVersioning: false,
         enableFileRetention: false,

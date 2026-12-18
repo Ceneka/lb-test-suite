@@ -93,6 +93,7 @@ describe('35 s3 versioning and version retention', () => {
         schedule: '0 3 * * *',
         enabled: false,
         enableEncryption: false,
+        enableDedup: false,
         deleteExtraneous: false,
         enableVersioning: true,
         versionsToKeep: 2,

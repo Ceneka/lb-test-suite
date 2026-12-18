@@ -57,6 +57,7 @@ function baseBackupInput(input: ConfigInput): Record<string, unknown> {
     schedule: '0 3 * * *',
     enabled: false,
     enableEncryption: false,
+    enableDedup: false,
     deleteExtraneous: false,
     enableVersioning: false,
     enableFileRetention: false,
