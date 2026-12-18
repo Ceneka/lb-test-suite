@@ -4,6 +4,12 @@ set -eu
 
 ssh-keygen -A
 
+# `ssh-norsync` mimics hosts without rsync (small VPS/web hosting), so
+# LazyBackup takes its SCP fallback.
+if [ "${LBT_NO_RSYNC:-}" = "1" ]; then
+  rm -f /usr/bin/rsync /usr/local/bin/rsync /bin/rsync
+fi
+
 mkdir -p /root/.ssh /run/sshd
 chmod 700 /root/.ssh
 

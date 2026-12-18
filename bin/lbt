@@ -92,7 +92,7 @@ cmd_up() {
   compose up -d --remove-orphans
   # LazyBackup itself gates everything else in practice; wait on it first.
   wait_lb
-  for svc in dind ssh-a ssh-b ssh-docker minio postgres mariadb lazybro playwright; do
+  for svc in dind ssh-a ssh-b ssh-norsync ssh-docker minio postgres mariadb lazybro playwright; do
     wait_container "$svc" 180
   done
   # mc seed runs after minio is healthy and must finish successfully.

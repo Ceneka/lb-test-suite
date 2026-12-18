@@ -32,6 +32,7 @@ export const SERVICES = {
   playwright: 'playwright',
   sshA: 'ssh-a',
   sshB: 'ssh-b',
+  sshNoRsync: 'ssh-norsync',
   sshDocker: 'ssh-docker',
   dind: 'dind',
   minio: 'minio',
