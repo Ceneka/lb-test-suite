@@ -7,15 +7,17 @@
  * `tar-member-fastcdc-v1` (no full-tree temp copy).
  *
  * Covers:
- * 1. Server (ssh-a) path source -> local destination with `enableDedup`, a rich
- *    tree (5 MiB binary, nested dirs, spaces, >100-byte filename, symlink,
- *    empty file, excluded dir/files). The test image's ssh-a has BusyBox find,
- *    so the run logs the GNU-tools fallback line and lands a classic
- *    `fastcdc-gear32-v1` archive; when a future image ships GNU find, the same
- *    scenario drives the full incremental sequence on the SSH source instead.
- *    Either way the restore is compared byte-for-byte (excluded paths absent,
- *    symlink preserved).
- * 2. Local path source -> local destination with `enableDedup` and excludes:
+ * 1. Server (ssh-a, GNU findutils + GNU tar) path source -> local destination
+ *    with `enableDedup`, a rich tree (5 MiB binary, nested dirs, spaces,
+ *    >100-byte filename, symlink, empty file, excluded dir/files): the full
+ *    incremental sequence (run 1 fetches everything, run 2 reuses all files
+ *    and fetches 0, run 3 modifies/adds/deletes and fetches exactly 2) and a
+ *    byte-for-byte restore (excluded paths absent, symlink preserved).
+ * 2. Server (ssh-b, BusyBox find): the run logs the documented GNU-tools
+ *    fallback line, lands a classic `fastcdc-gear32-v1` archive and restores
+ *    byte-for-byte. (An excluded chmod 000 directory is skipped because the
+ *    SSH fixtures log in as root and root reads through 000 modes.)
+ * 3. Local path source -> local destination with `enableDedup` and excludes:
  *    run 1 uses `tar-member-fastcdc-v1` and fetches every regular file; run 2
  *    with no changes fetches 0 files, reuses every file and adds at most 3
  *    structural chunks; run 3 (one modified, one added, one deleted file)
@@ -63,9 +65,10 @@ const BIG_FILE_SIZE = 5 * 1024 * 1024;
 type ChunkerInfo = { algorithm: string; min: number; avg: number; max: number };
 
 let lb: LbClient;
-let serverId = '';
-let keyId = '';
-let sshGnuTools = false;
+let serverAId = '';
+let keyAId = '';
+let serverBId = '';
+let keyBId = '';
 const configIds: string[] = [];
 
 /** Expected tree after rsync patterns `*.log` and `cache/`. */
@@ -307,6 +310,7 @@ async function assertIncrementalSequence(options: {
 
 /** SSH source without GNU find/tar: full-transfer fallback + byte-for-byte restore. */
 async function assertFallbackSequence(options: {
+  service: string;
   configId: string;
   destinationPath: string;
   configName: string;
@@ -314,7 +318,8 @@ async function assertFallbackSequence(options: {
   before: ManifestEntry[];
   expected: ManifestEntry[];
 }): Promise<void> {
-  const { configId, destinationPath, configName, restorePath, before, expected } = options;
+  const { service, configId, destinationPath, configName, restorePath, before, expected } =
+    options;
   expectRichTree(before, expected);
 
   const run = await lb.runBackupToCompletion(configId, { timeoutMs: RUN_TIMEOUT_MS });
@@ -341,16 +346,16 @@ async function assertFallbackSequence(options: {
   expect(restore.success).toBe(true);
   expect(restore.targetPath).toBe(restorePath);
   // A server-source restore defaults back onto the source server.
-  const restored = await manifest(SERVICES.sshA, restorePath);
+  const restored = await manifest(service, restorePath);
   compareManifests(expected, restored, `dedup SSH fallback restore ${restorePath}`);
 
-  expect(await pathExists(SERVICES.sshA, `${restorePath}/cache`)).toBe(false);
-  expect(await pathExists(SERVICES.sshA, `${restorePath}/debug.log`)).toBe(false);
-  expect(await pathExists(SERVICES.sshA, `${restorePath}/nested/trace.log`)).toBe(false);
-  expect(await pathExists(SERVICES.sshA, `${restorePath}/keep.log.txt`)).toBe(true);
-  expect(await pathExists(SERVICES.sshA, `${restorePath}/empty-file`)).toBe(true);
-  expect(await pathExists(SERVICES.sshA, `${restorePath}/${LONG_FILE}`)).toBe(true);
-  expect(await readTextFile(SERVICES.sshA, `${restorePath}/${LONG_FILE}`)).toBe(
+  expect(await pathExists(service, `${restorePath}/cache`)).toBe(false);
+  expect(await pathExists(service, `${restorePath}/debug.log`)).toBe(false);
+  expect(await pathExists(service, `${restorePath}/nested/trace.log`)).toBe(false);
+  expect(await pathExists(service, `${restorePath}/keep.log.txt`)).toBe(true);
+  expect(await pathExists(service, `${restorePath}/empty-file`)).toBe(true);
+  expect(await pathExists(service, `${restorePath}/${LONG_FILE}`)).toBe(true);
+  expect(await readTextFile(service, `${restorePath}/${LONG_FILE}`)).toBe(
     'long filename payload\n'
   );
   expect(requireEntry(restored, 'link-to-deep')).toMatchObject({
@@ -363,47 +368,74 @@ beforeAll(async () => {
   lb = await LbClient.create('lb');
   await lb.bootstrap();
 
-  const root = await createRootServer(lb, SERVICES.sshA, `dedup-inc-${uniqueSuffix()}`);
-  serverId = root.serverId;
-  keyId = root.keyId;
+  const rootA = await createRootServer(lb, SERVICES.sshA, `dedup-inc-a-${uniqueSuffix()}`);
+  serverAId = rootA.serverId;
+  keyAId = rootA.keyId;
+  const rootB = await createRootServer(lb, SERVICES.sshB, `dedup-inc-b-${uniqueSuffix()}`);
+  serverBId = rootB.serverId;
+  keyBId = rootB.keyId;
 
-  // The stock sshd image is Alpine (BusyBox find + GNU tar); probe like LazyBackup does.
-  const probe = await execInService(
+  // ssh-a is the modern-server fixture: GNU findutils + GNU tar (probed like
+  // LazyBackup does). ssh-b keeps Alpine's BusyBox find, so it drives the
+  // documented fallback path.
+  const probeA = await execInService(
     SERVICES.sshA,
     `find --version 2>&1; echo ---LBT-SPLIT---; tar --version 2>&1`
   );
-  const [findPart = '', tarPart = ''] = probe.stdout.split('---LBT-SPLIT---');
-  sshGnuTools = /GNU/i.test(findPart) && /GNU/i.test(tarPart);
+  const [findA = '', tarA = ''] = probeA.stdout.split('---LBT-SPLIT---');
+  if (!/GNU/i.test(findA) || !/GNU/i.test(tarA)) {
+    throw new Error(
+      `ssh-a must ship GNU findutils and GNU tar for the incremental path source; got find=${JSON.stringify(findA.trim())} tar=${JSON.stringify(tarA.trim())}`
+    );
+  }
+  const probeB = await execInService(
+    SERVICES.sshB,
+    `find --version 2>&1; echo ---LBT-SPLIT---; tar --version 2>&1`
+  );
+  const [findB = '', tarB = ''] = probeB.stdout.split('---LBT-SPLIT---');
+  if (/GNU/i.test(findB) || !/GNU/i.test(tarB)) {
+    throw new Error(
+      `ssh-b must keep BusyBox find and GNU tar to exercise the fallback; got find=${JSON.stringify(findB.trim())} tar=${JSON.stringify(tarB.trim())}`
+    );
+  }
 }, 180_000);
 
 afterAll(async () => {
   for (const configId of configIds) {
     await lb.del(`/api/backups/${configId}`, { allowError: true }).catch(() => undefined);
   }
-  if (serverId) {
-    await lb.del(`/api/servers/${serverId}`, { allowError: true }).catch(() => undefined);
+  for (const serverId of [serverAId, serverBId]) {
+    if (serverId) {
+      await lb.del(`/api/servers/${serverId}`, { allowError: true }).catch(() => undefined);
+    }
   }
-  if (keyId) {
-    await lb.del(`/api/ssh-keys/${keyId}`, { allowError: true }).catch(() => undefined);
+  for (const keyId of [keyAId, keyBId]) {
+    if (keyId) {
+      await lb.del(`/api/ssh-keys/${keyId}`, { allowError: true }).catch(() => undefined);
+    }
   }
 }, TEST_TIMEOUT_MS);
 
 describe('102 dedup incremental path', () => {
   test(
-    'SSH path source: incremental when GNU find/tar is present, fallback otherwise, restore matches',
+    'SSH path source with GNU findutils: incremental runs reuse unchanged files, fetch only changes, restore matches',
     async () => {
       const id = uniqueSuffix();
-      const sourcePath = `/data/dedup-inc-server-src-${id}`;
-      const destinationPath = `/backups/dedup-inc-server-dst-${id}`;
-      const restorePath = `/data/dedup-inc-server-restored-${id}`;
-      const configName = `dedup-inc-server-${id}`;
+      const sourcePath = `/data/dedup-inc-a-src-${id}`;
+      const destinationPath = `/backups/dedup-inc-a-dst-${id}`;
+      const restorePath = `/data/dedup-inc-a-restored-${id}`;
+      const configName = `dedup-inc-a-${id}`;
 
-      const before = await seedRichTree(SERVICES.sshA, sourcePath);
+      // Skipped unreadable-excluded-dir probe: this fixture logs in as root, so
+      // a chmod 000 directory under an excluded path is still readable and
+      // cannot prove the remote find prunes excludes. The rich tree still has
+      // excluded dir/files (`cache/`, `*.log`) asserted absent after restore.
+      await seedRichTree(SERVICES.sshA, sourcePath);
       const config = await lb.createBackup({
         ...pathBackupInput({
           name: configName,
           sourceKind: 'server',
-          serverId,
+          serverId: serverAId,
           sourcePath,
           destinationKind: 'local',
           destinationPath,
@@ -414,26 +446,53 @@ describe('102 dedup incremental path', () => {
       configIds.push(config.id);
       expect(config.enableDedup).toBe(true);
 
-      if (sshGnuTools) {
-        await assertIncrementalSequence({
-          service: SERVICES.sshA,
-          restoreService: SERVICES.sshA,
+      await assertIncrementalSequence({
+        service: SERVICES.sshA,
+        restoreService: SERVICES.sshA,
+        sourcePath,
+        configId: config.id,
+        destinationPath,
+        configName,
+        restorePath,
+      });
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  test(
+    'SSH path source without GNU find (ssh-b): logs the fallback line and restores byte-for-byte',
+    async () => {
+      const id = uniqueSuffix();
+      const sourcePath = `/data/dedup-inc-b-src-${id}`;
+      const destinationPath = `/backups/dedup-inc-b-dst-${id}`;
+      const restorePath = `/data/dedup-inc-b-restored-${id}`;
+      const configName = `dedup-inc-b-${id}`;
+
+      const before = await seedRichTree(SERVICES.sshB, sourcePath);
+      const config = await lb.createBackup({
+        ...pathBackupInput({
+          name: configName,
+          sourceKind: 'server',
+          serverId: serverBId,
           sourcePath,
-          configId: config.id,
+          destinationKind: 'local',
           destinationPath,
-          configName,
-          restorePath,
-        });
-      } else {
-        await assertFallbackSequence({
-          configId: config.id,
-          destinationPath,
-          configName,
-          restorePath,
-          before,
-          expected: withoutExcluded(before),
-        });
-      }
+          excludePatterns: EXCLUDES,
+        }),
+        enableDedup: true,
+      });
+      configIds.push(config.id);
+      expect(config.enableDedup).toBe(true);
+
+      await assertFallbackSequence({
+        service: SERVICES.sshB,
+        configId: config.id,
+        destinationPath,
+        configName,
+        restorePath,
+        before,
+        expected: withoutExcluded(before),
+      });
     },
     TEST_TIMEOUT_MS
   );

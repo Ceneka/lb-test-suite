@@ -4,6 +4,11 @@
 # CLI so the same image can back docker-volume / docker-exec tests.
 FROM alpine:3.21
 
+# ssh-a models a current Linux server with GNU findutils (the incremental
+# deduplicated path source requires GNU find + GNU tar); the other SSH
+# fixtures keep Alpine's BusyBox find so the fallback remains covered.
+ARG INSTALL_FINDUTILS=0
+
 RUN apk add --no-cache \
       openssh-server \
       openssh-client \
@@ -17,7 +22,8 @@ RUN apk add --no-cache \
       mariadb-client \
       git \
       docker-cli \
-      nmap-ncat
+      nmap-ncat \
+  && if [ "$INSTALL_FINDUTILS" = "1" ]; then apk add --no-cache findutils; fi
 
 COPY entrypoint.sh /usr/local/bin/sshd-entrypoint.sh
 RUN chmod +x /usr/local/bin/sshd-entrypoint.sh
