@@ -14,8 +14,9 @@
  *    and fetches 0, run 3 modifies/adds/deletes and fetches exactly 2) and a
  *    byte-for-byte restore (excluded paths absent, symlink preserved).
  * 2. Server (ssh-b, BusyBox find): the run logs the documented GNU-tools
- *    fallback line, lands a classic `fastcdc-gear32-v1` archive and restores
- *    byte-for-byte. (An excluded chmod 000 directory is skipped because the
+ *    fallback line, streams one full source `tar -cf -` (gzip on the wire)
+ *    re-emitted as `tar-member-fastcdc-v1` members (no temporary copy) and
+ *    restores byte-for-byte. (An excluded chmod 000 directory is skipped because the
  *    SSH fixtures log in as root and root reads through 000 modes.)
  * 3. Local path source -> local destination with `enableDedup` and excludes:
  *    run 1 uses `tar-member-fastcdc-v1` and fetches every regular file; run 2
@@ -53,7 +54,6 @@ import {
 } from '../src/lib/server-paths';
 
 const CHUNKER_TAR_MEMBER = 'tar-member-fastcdc-v1';
-const CHUNKER_GZIP = 'fastcdc-gear32-v1';
 const CHUNKER_MIN = 64 * 1024;
 const CHUNKER_AVG = 128 * 1024;
 const CHUNKER_MAX = 512 * 1024;
@@ -308,7 +308,7 @@ async function assertIncrementalSequence(options: {
   expect(requireEntry(restored, BIG_FILE).sha256).toBe(requireEntry(before3, BIG_FILE).sha256);
 }
 
-/** SSH source without GNU find/tar: full-transfer fallback + byte-for-byte restore. */
+/** SSH source without GNU find: full-tar stream fallback + byte-for-byte restore. */
 async function assertFallbackSequence(options: {
   service: string;
   configId: string;
@@ -326,9 +326,12 @@ async function assertFallbackSequence(options: {
   expect(run.status).toBe('success');
   const log = run.logOutput ?? '';
   expect(log).toMatch(
-    /Incremental source listing unavailable \(needs GNU find and tar\): .+; using full transfer/
+    /Incremental source listing unavailable \(needs GNU find and tar\): .+; streaming a full tar from the source \(no temporary copy\)/
   );
+  expect(log).not.toContain('using full transfer');
   expect(log).not.toContain('Archive built from source listing');
+  expect(log).toContain(`Archive built from a full source tar stream (${CHUNKER_TAR_MEMBER})`);
+  expect(log).toMatch(/Full source tar: \d+ entries, \d+ files \(.+\) read, \d+ excluded.*; wire: gzip/);
   parseDedupLine(log);
 
   const artifact = artifactPathOf(run);
@@ -336,7 +339,12 @@ async function assertFallbackSequence(options: {
   const manifestData = await readChunkManifest(SERVICES.lb, artifact);
   expect(manifestData.archive).toBe(`${configName}.tar.gz`);
   expect(manifestData.encryption).toBeNull();
-  expect(chunkerOf(manifestData).algorithm).toBe(CHUNKER_GZIP);
+  expect(chunkerOf(manifestData)).toEqual({
+    algorithm: CHUNKER_TAR_MEMBER,
+    min: CHUNKER_MIN,
+    avg: CHUNKER_AVG,
+    max: CHUNKER_MAX,
+  });
   expect(manifestData.chunks.length).toBeGreaterThan(0);
 
   const restore = await lb.restore(run.id, {
