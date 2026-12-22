@@ -143,7 +143,7 @@ export class LbClient {
   }
 
   /** Client for the main instance (`lb`) or the peer instance (`lb-peer`). */
-  static async create(service: 'lb' | 'lb-peer' = 'lb'): Promise<LbClient> {
+  static async create(service: string = 'lb'): Promise<LbClient> {
     return new LbClient(await baseUrlFor(service));
   }
 

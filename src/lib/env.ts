@@ -28,6 +28,11 @@ export function projectName(): string {
 export const SERVICES = {
   lb: 'lb',
   lbPeer: 'lb-peer',
+  lbDr: 'lb-dr',
+  lazyBroDr: 'lazybro-dr',
+  lbPasskey: 'lb-passkey',
+  lbUi: 'lb-ui',
+  mysql8: 'mysql8',
   lazybro: 'lazybro',
   playwright: 'playwright',
   sshA: 'ssh-a',
@@ -69,6 +74,16 @@ export const MINIO = {
 export const POSTGRES = {
   host: 'postgres',
   port: 5432,
+  user: 'lbt',
+  password: 'lbtpass',
+  database: 'lbtdb',
+} as const;
+
+export const MYSQL8 = {
+  host: 'mysql8',
+  port: 3306,
+  rootUser: 'root',
+  rootPassword: 'rootpass',
   user: 'lbt',
   password: 'lbtpass',
   database: 'lbtdb',
@@ -202,13 +217,13 @@ export async function publishedPort(
 const baseUrlCache = new Map<string, string>();
 
 /** Drop a cached published URL (e.g. after a container restart changed it). */
-export function clearBaseUrlCache(service?: 'lb' | 'lb-peer'): void {
+export function clearBaseUrlCache(service?: string): void {
   if (service) baseUrlCache.delete(service);
   else baseUrlCache.clear();
 }
 
 /** Base URL of a LazyBackup instance reachable from the test runner. */
-export async function baseUrlFor(service: 'lb' | 'lb-peer' = 'lb'): Promise<string> {
+export async function baseUrlFor(service: string = 'lb'): Promise<string> {
   const cached = baseUrlCache.get(service);
   if (cached) return cached;
   const port = await publishedPort(service, 3000);

@@ -474,3 +474,54 @@ SELECT group_concat(
   char(10))
 FROM (SELECT * FROM items ORDER BY id);
 `;
+
+// ---- MySQL 8 (compose service `mysql8`) -------------------------------------
+
+const MYSQL8_ROOT_ENV = { MYSQL_PWD: 'rootpass' };
+
+/** Run SQL as root against the `mysql8` service. */
+export async function mysql8Script(database: string | null, sql: string): Promise<void> {
+  await execInService(
+    SERVICES.mysql8,
+    `${base64Pipe(sql)} | mysql -u root --default-character-set=utf8mb4${
+      database ? ` ${shQuote(database)}` : ''
+    }`,
+    { env: MYSQL8_ROOT_ENV }
+  );
+}
+
+export async function mysql8Query(database: string | null, sql: string): Promise<string> {
+  const result = await execInService(
+    SERVICES.mysql8,
+    `mysql -u root -N -B --default-character-set=utf8mb4${
+      database ? ` ${shQuote(database)}` : ''
+    } -e ${shQuote(sql)}`,
+    { env: MYSQL8_ROOT_ENV }
+  );
+  return result.stdout.trim();
+}
+
+/** Create a database and a MySQL 8 user authenticating with mysql_native_password. */
+export async function mysql8CreateDatabase(options: {
+  database: string;
+  user: string;
+  password: string;
+}): Promise<void> {
+  await mysql8Script(
+    null,
+    `CREATE DATABASE \`${options.database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER '${options.user}'@'%' IDENTIFIED WITH mysql_native_password BY '${options.password}';
+GRANT ALL PRIVILEGES ON \`${options.database}\`.* TO '${options.user}'@'%';
+GRANT PROCESS, SHOW_ROUTINE, SUPER ON *.* TO '${options.user}'@'%';
+FLUSH PRIVILEGES;`
+  );
+}
+
+export async function mysql8DropDatabase(database: string, user?: string): Promise<void> {
+  await mysql8Script(
+    null,
+    `DROP DATABASE IF EXISTS \`${database}\`;${user ? `\nDROP USER IF EXISTS '${user}'@'%';` : ''}`
+  );
+}
+
+export const MYSQL8_CHECKSUM_SQL = MARIADB_CHECKSUM_SQL;

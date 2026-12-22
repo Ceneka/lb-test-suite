@@ -23,6 +23,8 @@ RUN apk add --no-cache \
       git \
       docker-cli \
       nmap-ncat \
+      acl \
+      attr \
   && if [ "$INSTALL_FINDUTILS" = "1" ]; then apk add --no-cache findutils; fi
 
 COPY entrypoint.sh /usr/local/bin/sshd-entrypoint.sh

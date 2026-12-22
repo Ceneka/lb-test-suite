@@ -154,3 +154,35 @@ printf '%s' ${shQuote(head)} | dd of=${shQuote(filePath)} bs=1 seek=0 conv=notru
 printf '%s' ${shQuote(tail)} | dd of=${shQuote(filePath)} bs=1 seek=${tailOffset} conv=notrunc 2>/dev/null`
   );
 }
+
+/** Read a binary xattr (e.g. system.posix_acl_access) from a file in `lb` as hex. */
+export async function readXattrHexInLb(
+  filePath: string,
+  attrName: string
+): Promise<string | null> {
+  const script = `
+import { dlopen, FFIType, ptr } from "bun:ffi";
+const libc = process.arch === "arm64" ? "libc.musl-aarch64.so.1" : "libc.musl-x86_64.so.1";
+const lib = dlopen(libc, {
+  getxattr: {
+    args: [FFIType.cstring, FFIType.cstring, FFIType.ptr, FFIType.u64],
+    returns: FFIType.i64,
+  },
+});
+const buf = new Uint8Array(4096);
+const n = Number(
+  lib.symbols.getxattr(
+    process.env.LBT_XATTR_PATH,
+    process.env.LBT_XATTR_NAME,
+    ptr(buf),
+    buf.length
+  )
+);
+if (n < 0) process.exit(0);
+process.stdout.write(Buffer.from(buf.slice(0, n)).toString("hex"));
+`;
+  const result = await execInService('lb', `bun -e ${shQuote(script)}`, {
+    env: { LBT_XATTR_PATH: filePath, LBT_XATTR_NAME: attrName },
+  });
+  return result.stdout.trim().length > 0 ? result.stdout.trim() : null;
+}

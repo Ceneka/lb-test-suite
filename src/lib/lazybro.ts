@@ -136,12 +136,13 @@ cat "$body"
 async function lazyBroRequestRaw(
   method: 'GET' | 'POST',
   apiPath: string,
-  body?: unknown
+  body?: unknown,
+  service: string = SERVICES.lazybro
 ): Promise<LocalApiRaw> {
   if (!apiPath.startsWith('/api/')) {
     throw new Error(`Refusing non-API LazyBro path ${JSON.stringify(apiPath)}`);
   }
-  const result = await execInService(SERVICES.lazybro, LOCAL_API_SCRIPT, {
+  const result = await execInService(service, LOCAL_API_SCRIPT, {
     allowFailure: true,
     env: {
       LBT_LAZYBRO_METHOD: method,
@@ -172,8 +173,13 @@ async function lazyBroRequestRaw(
   return { status, text };
 }
 
-async function lazyBroRequest<T>(method: 'GET' | 'POST', apiPath: string, body?: unknown): Promise<T> {
-  const raw = await lazyBroRequestRaw(method, apiPath, body);
+async function lazyBroRequest<T>(
+  method: 'GET' | 'POST',
+  apiPath: string,
+  body?: unknown,
+  service: string = SERVICES.lazybro
+): Promise<T> {
+  const raw = await lazyBroRequestRaw(method, apiPath, body, service);
   if (raw.status < 200 || raw.status >= 300) {
     throw new Error(
       `LazyBro API ${method} ${apiPath} -> HTTP ${raw.status}: ${raw.text.slice(0, 500)}`
@@ -182,9 +188,9 @@ async function lazyBroRequest<T>(method: 'GET' | 'POST', apiPath: string, body?:
   return (raw.text ? JSON.parse(raw.text) : null) as T;
 }
 
-export async function lazyBroHealth(): Promise<boolean> {
+export async function lazyBroHealth(service: string = SERVICES.lazybro): Promise<boolean> {
   try {
-    const raw = await lazyBroRequestRaw('GET', '/api/health');
+    const raw = await lazyBroRequestRaw('GET', '/api/health', undefined, service);
     if (raw.status !== 200) return false;
     const body = JSON.parse(raw.text) as { ok?: unknown };
     return body?.ok === true;
@@ -193,13 +199,13 @@ export async function lazyBroHealth(): Promise<boolean> {
   }
 }
 
-export async function lazyBroStatus(): Promise<LazyBroStatus> {
-  return lazyBroRequest<LazyBroStatus>('GET', '/api/status');
+export async function lazyBroStatus(service: string = SERVICES.lazybro): Promise<LazyBroStatus> {
+  return lazyBroRequest<LazyBroStatus>('GET', '/api/status', undefined, service);
 }
 
 /** Read the LazyBro data-dir config (includes pairing ids and the local API token). */
-export async function lazyBroConfig(): Promise<LazyBroConfigFile> {
-  const result = await execInService(SERVICES.lazybro, `cat ${shQuote(LAZYBRO_CONFIG_PATH)}`);
+export async function lazyBroConfig(service: string = SERVICES.lazybro): Promise<LazyBroConfigFile> {
+  const result = await execInService(service, `cat ${shQuote(LAZYBRO_CONFIG_PATH)}`);
   const parsed = JSON.parse(result.stdout) as LazyBroConfigFile;
   if (!parsed || typeof parsed !== 'object' || typeof parsed.localApiToken !== 'string') {
     throw new Error(`LazyBro config at ${LAZYBRO_CONFIG_PATH} is malformed`);
@@ -208,19 +214,19 @@ export async function lazyBroConfig(): Promise<LazyBroConfigFile> {
 }
 
 /** Trigger a sync pass and wait for it to finish (single-flight on the LazyBro side). */
-export async function lazyBroSync(): Promise<LazyBroSyncResponse> {
-  return lazyBroRequest<LazyBroSyncResponse>('POST', '/api/sync');
+export async function lazyBroSync(service: string = SERVICES.lazybro): Promise<LazyBroSyncResponse> {
+  return lazyBroRequest<LazyBroSyncResponse>('POST', '/api/sync', undefined, service);
 }
 
-export async function waitForLazyBro(timeoutMs = 60_000): Promise<void> {
+export async function waitForLazyBro(timeoutMs = 60_000, service: string = SERVICES.lazybro): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (await lazyBroHealth()) return;
+    if (await lazyBroHealth(service)) return;
     await sleep(300);
   }
   throw new Error(
     `LazyBro did not become healthy within ${timeoutMs}ms.\n` +
-      `--- lazybro log ---\n${await serviceLogs('lazybro', 100)}`
+      `--- lazybro log ---\n${await serviceLogs(service, 100)}`
   );
 }
 
@@ -228,20 +234,20 @@ export async function waitForLazyBro(timeoutMs = 60_000): Promise<void> {
  * Stop the LazyBro container so mailbox runs stay in `waiting` until a test
  * starts it again. Only call while holding {@link withLazyBroLock}.
  */
-export async function stopLazyBro(): Promise<void> {
-  await compose(['stop', 'lazybro']);
+export async function stopLazyBro(service: string = SERVICES.lazybro): Promise<void> {
+  await compose(['stop', service]);
 }
 
 /** Start a stopped LazyBro container and wait for its local API to answer. */
-export async function startLazyBro(timeoutMs = 60_000): Promise<void> {
-  await compose(['start', 'lazybro']);
-  await waitForLazyBro(timeoutMs);
+export async function startLazyBro(timeoutMs = 60_000, service: string = SERVICES.lazybro): Promise<void> {
+  await compose(['start', service]);
+  await waitForLazyBro(timeoutMs, service);
 }
 
 /** Start LazyBro only when its local API is not answering (e.g. after a failure). */
-export async function ensureLazyBroStarted(timeoutMs = 60_000): Promise<void> {
-  if (await lazyBroHealth()) return;
-  await startLazyBro(timeoutMs);
+export async function ensureLazyBroStarted(timeoutMs = 60_000, service: string = SERVICES.lazybro): Promise<void> {
+  if (await lazyBroHealth(service)) return;
+  await startLazyBro(timeoutMs, service);
 }
 
 function normalizeUrl(url: string | null | undefined): string {
@@ -262,16 +268,21 @@ async function findLazyBroPeer(lb: LbClient, localPeerId?: string | null): Promi
  * URL, create an invite on lb, `POST /api/pair` on LazyBro, then find the
  * active LazyBro peer row on lb. Serialized under the existing pairing lock.
  */
-export async function pairLazyBro(lb: LbClient): Promise<PeerInfo> {
-  return withBroLock('pairing', async () => {
-    const current = await lazyBroConfig().catch(() => null);
-    if (current?.localPeerId && normalizeUrl(current.hostBaseUrl) === normalizeUrl(LB_INTERNAL_URL)) {
+export async function pairLazyBro(
+  lb: LbClient,
+  options: { service?: string; hostBaseUrl?: string; label?: string } = {}
+): Promise<PeerInfo> {
+  const service = options.service ?? SERVICES.lazybro;
+  const hostBaseUrl = options.hostBaseUrl ?? LB_INTERNAL_URL;
+  return withBroLock(service === SERVICES.lazybro ? 'pairing' : `pairing-${service}`, async () => {
+    const current = await lazyBroConfig(service).catch(() => null);
+    if (current?.localPeerId && normalizeUrl(current.hostBaseUrl) === normalizeUrl(hostBaseUrl)) {
       const existing = await findLazyBroPeer(lb, current.localPeerId);
       if (existing) return existing;
     }
 
-    await lb.post('/api/peers', { action: 'setBaseUrl', baseUrl: LB_INTERNAL_URL });
-    const label = `lazybro-${projectName()}`;
+    await lb.post('/api/peers', { action: 'setBaseUrl', baseUrl: hostBaseUrl });
+    const label = options.label ?? `lazybro-${projectName()}`;
     const invite = await lb.post<{ inviteCode?: string; expiresAt?: string }>('/api/peers', {
       action: 'createInvite',
       label: `lb (${label})`,
@@ -280,12 +291,14 @@ export async function pairLazyBro(lb: LbClient): Promise<PeerInfo> {
     if (!invite.data.inviteCode) {
       throw new Error(`createInvite returned no inviteCode: ${invite.text.slice(0, 500)}`);
     }
-    await lazyBroRequest<{ ok?: boolean; remoteLabel?: string }>('POST', '/api/pair', {
-      inviteCode: invite.data.inviteCode,
-      label,
-    });
+    await lazyBroRequest<{ ok?: boolean; remoteLabel?: string }>(
+      'POST',
+      '/api/pair',
+      { inviteCode: invite.data.inviteCode, label },
+      service
+    );
 
-    const pairedConfig = await lazyBroConfig();
+    const pairedConfig = await lazyBroConfig(service);
     const peer = pairedConfig.localPeerId
       ? await findLazyBroPeer(lb, pairedConfig.localPeerId)
       : null;
@@ -301,7 +314,7 @@ export async function pairLazyBro(lb: LbClient): Promise<PeerInfo> {
       throw new Error(
         'Pairing LazyBro did not produce an active LazyBro peer on lb ' +
           `(localPeerId=${String(pairedConfig.localPeerId)}, hostBaseUrl=${String(pairedConfig.hostBaseUrl)}). ` +
-          `Peers: ${JSON.stringify(peers)}\n--- lazybro log ---\n${await serviceLogs('lazybro', 80)}`
+          `Peers: ${JSON.stringify(peers)}\n--- lazybro log ---\n${await serviceLogs(service, 80)}`
       );
     }
     return peer;
@@ -373,7 +386,9 @@ export async function waitForLazyBroDelivery(options: {
   client: LbClient;
   historyId: string;
   timeoutMs?: number;
+  service?: string;
 }): Promise<LazyBroDeliveryHistory> {
+  const service = options.service ?? SERVICES.lazybro;
   const timeoutMs = options.timeoutMs ?? 120_000;
   const deadline = Date.now() + timeoutMs;
   let last: LazyBroDeliveryHistory | null = null;
@@ -400,7 +415,7 @@ export async function waitForLazyBroDelivery(options: {
     if (Date.now() - lastSyncAt > 750) {
       lastSyncAt = Date.now();
       try {
-        const synced = await lazyBroSync();
+        const synced = await lazyBroSync(service);
         lastSyncNote = synced.sync?.lastError ?? synced.sync?.lastSyncAt ?? '';
       } catch (error) {
         lastSyncNote = error instanceof Error ? error.message : String(error);
@@ -414,7 +429,7 @@ export async function waitForLazyBroDelivery(options: {
       `mailboxPending=${String(last?.mailboxPending)} deliveryState=${String(last?.deliveryState)}\n` +
       `last sync: ${lastSyncNote || '(none)'}\n` +
       `--- LazyBackup logOutput ---\n${last?.logOutput ?? '(empty)'}\n` +
-      `--- lazybro log ---\n${await serviceLogs('lazybro', 100)}`
+      `--- lazybro log ---\n${await serviceLogs(service, 100)}`
   );
 }
 
