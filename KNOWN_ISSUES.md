@@ -169,6 +169,36 @@ Paths are relative to the LazyBackup repo.
   checks no dump SQL/raw bytes in a local native log; the main retention test
   uses the server-source streaming path to verify the skip line).
 
+### B8. A tick due for verify and restore test on the same config starts only the verify (hourly delay)
+
+- **Severity:** medium. The scheduled restore test is not lost, but it is
+  silently skipped until the next verify-scheduler tick (one hour later);
+  nothing in the UI/Status says why. A config configured for both weekly
+  verify and a restore-test interval can therefore drift out of its restore
+  test interval by hours.
+- **What happened:** on a config with `dedupVerifyIntervalDays: 1`,
+  `dedupDeepVerifyIntervalDays: 1` and `restoreTestIntervalDays: 1` (plus a
+  successful run), the first scheduler tick created the deep verify row
+  (`kind=verify, status=ok, triggered_by=schedule`) but no `restore_test` row
+  at all in 17 minutes. A second config of the same tick only covered restore
+  tests when it was a different config id.
+- **Cause:** `runVerifySchedulerTick` (`src/lib/maintenance/verify-scheduler.ts:448-478`)
+  starts verify jobs first, then calls `startRestoreTestJob` for the restore
+  plan. Both jobs for one config share the single per-config slot in the
+  verify-job registry (`reserveEntry`, `src/lib/backup/verify-runs.ts:240-249`),
+  so the restore test throws `VerifyAlreadyRunningError`; the scheduler's
+  dependency wrapper (`verify-scheduler.ts:342-345`) maps every
+  `VerifyJobError` to `'skipped'`, dropping it silently until the hourly tick.
+- **Suggested fix:** do not silently skip when the conflict is with the verify
+  job started by this same tick: keep the started verify handle's `done`
+  promise and start the restore test after it settles (or return a `busy`
+  result and schedule a short retry rather than waiting for the next hourly
+  tick). If read-only verify and restore tests are safe to overlap, the
+  registry could allow that pair explicitly.
+- **Test:** `tests/135-scheduled-checks.test.ts` (opt-in, ~15 min) covers both
+  scheduled jobs on separate configs; the same-config collision was observed
+  while developing it and is recorded here.
+
 ## Needs attention
 
 ### A1. Restoring an old run can return another run's data — FIXED
