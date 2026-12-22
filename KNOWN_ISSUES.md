@@ -110,7 +110,9 @@ Paths are relative to the LazyBackup repo.
   `src/lib/backup/verify-runs.ts`).
 - **Test:** `tests/112-dedup-verify-local.test.ts` (second case).
 
-### B6. MySQL 8 default `caching_sha2_password` users fail in the test image's MariaDB client
+### B6. MySQL 8 default `caching_sha2_password` users fail in the test image's MariaDB client — FIXED
+
+- **Status:** fixed in `env/images/lb/Dockerfile` by adding `mariadb-connector-c`, which carries the plugin. The case in `tests/145-mysql8.test.ts` is enabled and passes. LazyBackup's docs name the package.
 
 - **Severity:** medium for the test environment and custom images; the product
   itself only shells out to the client binaries. The official LazyBackup image
@@ -133,7 +135,7 @@ Paths are relative to the LazyBackup repo.
   MariaDB plugin package), or keep creating MySQL 8 test users with
   `mysql_native_password` (what the main 145 test does); optionally document
   the client requirement for MySQL 8 default-auth users.
-- **Test:** the skipped `MySQL 8 default caching_sha2_password user can be
+- **Test:** the `MySQL 8 default caching_sha2_password user can be
   dumped` case in `tests/145-mysql8.test.ts` asserts the expected behaviour.
 
 ## Needs attention
@@ -280,7 +282,9 @@ Paths are relative to the LazyBackup repo.
   (`src/lib/net/url-guard.ts:217-225,384-433`). Docker or LAN users expect
   `http://ntfy:80` to work.
 
-### A11. Manual instance recovery docs omit SQLite `-wal`/`-shm` sidecars
+### A11. Manual instance recovery docs omit SQLite `-wal`/`-shm` sidecars — FIXED
+
+- **Status:** fixed in LazyBackup's `docs/install.md` (Restore an instance by hand).
 
 - **What happens:** `docs/usage.md` step 8 / `docs/features.md` say to download
   the passphrase-wrapped archive and replace the database/import keys. Following
@@ -297,7 +301,9 @@ Paths are relative to the LazyBackup repo.
   already contains `age_keys` and `ssh_keys`.
 - **Test:** `tests/142-manual-recovery.test.ts` (sidecars removed; works).
 
-### A12. MySQL 8 dump/restore privileges beyond `EVENT`
+### A12. MySQL 8 dump/restore privileges beyond `EVENT` — FIXED
+
+- **Status:** documented in LazyBackup's `docs/features.md`.
 
 - **What happens:** with a non-root MySQL 8 user that has `ALL` on the
   database, `mysqldump` (MariaDB client) still needs `PROCESS` (tablespaces)

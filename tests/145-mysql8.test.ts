@@ -324,10 +324,8 @@ DROP VIEW item_labels;`
     TEST_TIMEOUT_MS
   );
 
-  // LB-BUG B6: MySQL 8's default caching_sha2_password users cannot be used by
-  // the runner image (Alpine `mariadb-client` lacks the plugin). See
-  // KNOWN_ISSUES.md. This skipped test asserts the expected behaviour.
-  test.skip('MySQL 8 default caching_sha2_password user can be dumped', async () => {
+  // Needs the caching_sha2_password plugin (mariadb-connector-c on Alpine).
+  test('MySQL 8 default caching_sha2_password user can be dumped', async () => {
     const id = idSuffix();
     const database = `lbtmy8sha${id}`;
     const user = `my8sha${id}`;
