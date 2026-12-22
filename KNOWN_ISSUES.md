@@ -110,6 +110,29 @@ Paths are relative to the LazyBackup repo.
   `src/lib/backup/verify-runs.ts`).
 - **Test:** `tests/112-dedup-verify-local.test.ts` (second case).
 
+### B6. MySQL 8 default `caching_sha2_password` users cannot be used by the runner image
+
+- **Severity:** medium-high for MySQL 8 users. The default authentication plugin
+  of MySQL 8 is `caching_sha2_password`; the LazyBackup runner image ships
+  Alpine's `mariadb-client` (11.8), whose client fails to load that plugin.
+- **What happened:** `mysql`/`mysqldump` (the MariaDB symlinks in the image)
+  connecting to a MySQL 8.0.46 server with a default-auth user failed with:
+  `ERROR 1045 (28000): Plugin caching_sha2_password could not be loaded: Error
+  loading shared library /usr/lib/mariadb/plugin/caching_sha2_password.so: No
+  such file or directory`. A user created with `IDENTIFIED WITH
+  mysql_native_password` works (used by the rest of `tests/145-mysql8.test.ts`).
+- **Scope:** `dbEngine=mysql` with `dbClient=native` (and any `docker exec`
+  path that runs the same client inside a container) against MySQL 8 servers
+  using the default auth plugin, unless the operator creates a
+  `mysql_native_password` user.
+- **Fix:** ship a MySQL client with `caching_sha2_password` support for
+  `dbEngine=mysql` (e.g. install Oracle's `mysql-client`/`mysqldump` in the
+  runner image, or the Alpine/MariaDB plugin package that provides
+  `/usr/lib/mariadb/plugin/caching_sha2_password.so` and verify with a real
+  MySQL 8 default-auth user), or document the `mysql_native_password` workaround.
+- **Test:** the skipped `MySQL 8 default caching_sha2_password user can be
+  dumped` case in `tests/145-mysql8.test.ts` asserts the expected behaviour.
+
 ## Needs attention
 
 ### A1. Restoring an old run can return another run's data — FIXED
@@ -253,3 +276,35 @@ Paths are relative to the LazyBackup repo.
   private-network exception, so only literal private IPs or HTTPS worked
   (`src/lib/net/url-guard.ts:217-225,384-433`). Docker or LAN users expect
   `http://ntfy:80` to work.
+
+### A11. Manual instance recovery docs omit SQLite `-wal`/`-shm` sidecars
+
+- **What happens:** `docs/usage.md` step 8 / `docs/features.md` say to download
+  the passphrase-wrapped archive and replace the database/import keys. Following
+  that literally — stop LazyBackup, copy the unpacked `data.db` over the old
+  one, start again — leaves the old `data.db-wal`/`data.db-shm` next to the new
+  database. SQLite then opens with the stale WAL and the restored password,
+  configs and history are not visible (`authEnabled` was `false` after boot in
+  `tests/142-manual-recovery.test.ts`). Removing `data.db-wal` and
+  `data.db-shm` before starting makes the restored instance boot correctly and
+  restore the dedup+encrypted S3 backup.
+- **Fix:** add `rm -f data.db-wal data.db-shm` (or "stop LazyBackup cleanly /
+  remove the WAL and SHM files") to the manual recovery instructions, and note
+  that `age-vault.json`/`ssh-keys.json` are informational because `data.db`
+  already contains `age_keys` and `ssh_keys`.
+- **Test:** `tests/142-manual-recovery.test.ts` (sidecars removed; works).
+
+### A12. MySQL 8 dump/restore privileges beyond `EVENT`
+
+- **What happens:** with a non-root MySQL 8 user that has `ALL` on the
+  database, `mysqldump` (MariaDB client) still needs `PROCESS` (tablespaces)
+  and `SHOW_ROUTINE` (stored functions/procedures); restoring triggers and
+  routines with binary logging enabled fails with `ERROR 1419 ... You do not
+  have the SUPER privilege and binary logging is enabled` unless the user has
+  `SUPER` or the server sets `log_bin_trust_function_creators=1`. The docs only
+  mention the `EVENT` privilege for `SHOW EVENTS`.
+- **Fix:** document the required privileges (`EVENT` for events, `PROCESS`,
+  `SHOW_ROUTINE`, and `SUPER`/`log_bin_trust_function_creators=1` for restoring
+  routines/triggers on MySQL 8 with binary logging).
+- **Test:** `tests/145-mysql8.test.ts` grants those privileges to its test user.
+

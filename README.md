@@ -12,11 +12,12 @@ LazyBackup source ──fetch──▶ .work/lazybackup ──docker build──
                                                                  lbt-lazybro:dev
                                                                  lbt-playwright:dev
                        env/compose.yml ─────────────────────────────┤
-                       lb, lb-peer  (published on 127.0.0.1:ephemeral)
-                       lazybro (127.0.0.1 only, in-container API)
+                       lb, lb-peer, lb-dr, lb-passkey, lb-ui
+                         (published on 127.0.0.1:ephemeral)
+                       lazybro, lazybro-dr (127.0.0.1 only, in-container API)
                        playwright (published on 127.0.0.1:ephemeral)
                        ssh-a, ssh-b, ssh-norsync, ssh-docker, dind
-                       minio + minio-init, postgres, mariadb
+                       minio + minio-init, postgres, mariadb, mysql8
                                                                     │
                        bun test ──HTTP (/api/*) + WebSocket ────────▶┘
 ```
@@ -97,11 +98,12 @@ LBT_PROJECT=lbt-a bin/lbt down
 LBT_PROJECT=lbt-b bin/lbt down
 ```
 
-Everything is namespaced by the compose project. Only `lb`, `lb-peer` and
-`playwright` publish ports, each bound to `127.0.0.1` on an ephemeral host
-port; tests discover them with `docker compose port`. `lazybro` binds
-`127.0.0.1` inside its own container and never publishes a host port, so its
-local API is called through `docker compose exec`.
+Everything is namespaced by the compose project. Only `lb`, `lb-peer`, `lb-dr`,
+`lb-passkey`, `lb-ui` and `playwright` publish ports, each bound to `127.0.0.1`
+on an ephemeral host port; tests discover them with `docker compose port`.
+`lazybro` and `lazybro-dr` bind `127.0.0.1` inside their own containers and
+never publish a host port, so their local API is called through
+`docker compose exec`.
 
 ## Services and fixtures
 
@@ -109,17 +111,22 @@ local API is called through `docker compose exec`.
 |---|---|
 | `lb` | Main LazyBackup instance. Volumes: `lb-data` → `/app/data`, `lb-backups` → `/backups`, `lb-src` → `/data`, `docker-tmp` → `/tmp` |
 | `lb-peer` | Second instance for Bro Space scenarios; own data/backups/source volumes and the shared `docker-tmp` |
+| `lb-dr` | Dedicated instance for the recovery-kit DR drill, with fixed compose hostname `http://lb-dr:3000` so the rebuilt container answers on the address its friend stored; own `dr-data`/`dr-backups`/`dr-src` volumes, recreated mid-test (140) and for manual recovery (142) |
+| `lb-passkey` | Dedicated instance for passkey tests with `AUTH_PUBLIC_URL=http://localhost:3000`; the browser reaches it through a localhost proxy started inside the Playwright container (143) |
+| `lb-ui` | Dedicated pristine instance for the first-run UI flow scenario (147); own `ui-data`/`ui-backups`/`ui-src` volumes |
+| `lazybro-dr` | Second real LazyBro client paired only with `lb-dr` for the recovery-kit drill; own `lazybro-dr-data`/`lazybro-dr-share` volumes |
 | `lazybro` | Real LazyBro client from the fetched LazyBackup checkout's `bro/` folder (image `lbt-lazybro:dev`). Runs headless (`LAZYBRO_UPDATE_CHECK=0`, `LAZYBRO_AUTOSTART=1`), binds `127.0.0.1:3789` inside the container, stores its config in `lazybro-data` → `/data` and friend objects in `lazybro-share` → `/share`. Tests drive it via `src/lib/lazybro.ts` (`docker compose exec` + its local API) and stop/start it to hold mailbox runs in `waiting` deterministically |
 | `playwright` | Headless Chromium remote server: official `mcr.microsoft.com/playwright:v1.66.0-noble` image plus `playwright@1.66.0` (image `lbt-playwright:dev`), running `playwright run-server --port 3001 --host 0.0.0.0`. The `playwright-core` devDependency is pinned to the same `1.66.0`; tests connect over `ws://127.0.0.1:<published>/` and the browser opens `http://lb:3000` on the compose network (`src/lib/browser.ts`) |
-| `ssh-a`, `ssh-b` | Alpine sshd endpoints. Root login by the generated key; user `lbt` / password `lbtpass` for password-only tests. rsync, scp, git, sqlite, psql, mariadb clients. `ssh-a` ships GNU findutils (`lbt-sshd-gnu:dev`) for the incremental dedup path source; `ssh-b` keeps BusyBox find for the fallback |
+| `ssh-a`, `ssh-b` | Alpine sshd endpoints. Root login by the generated key; user `lbt` / password `lbtpass` for password-only tests. rsync, scp, git, sqlite, psql, mariadb clients, plus `acl` (`setfacl`/`getfacl`) and `attr` (`setfattr`/`getfattr`) for the metadata-fidelity scenarios. `ssh-a` ships GNU findutils (`lbt-sshd-gnu:dev`) for the incremental dedup path source; `ssh-b` keeps BusyBox find for the fallback |
 | `ssh-norsync` | Same image with rsync removed at startup (`LBT_NO_RSYNC=1`), so LazyBackup uses its SCP fallback. Root and `lbt` both log in by the generated key |
 | `ssh-docker` | Same image, with `DOCKER_HOST=tcp://dind:2375` for remote `docker_volume` / `docker exec` database scenarios. Shares `docker-tmp` with `dind` |
 | `dind` | `docker:27-dind`, privileged, no TLS, joined to the internal LAN + a dind-only egress network. Its `/tmp` is the shared `docker-tmp` volume |
 | `minio` + `minio-init` | S3-compatible store; buckets `lbt-src`, `lbt-dst` created on startup |
 | `postgres` / `mariadb` | Seeded `lbtdb` with a `widgets` table and three rows |
+| `mysql8` | Real MySQL 8.0 server (`root`/`rootpass`, `lbt`/`lbtpass`, `lbtdb`) for native MySQL dumps/restores and restore tests (145) |
 
 Endpoints/credentials are exposed from `src/lib/env.ts` (`SERVICES`, `SSH`,
-`MINIO`, `POSTGRES`, `MARIADB`, `LB_PASSWORD`), all addressed by compose
+`MINIO`, `POSTGRES`, `MARIADB`, `MYSQL8`, `LB_PASSWORD`), all addressed by compose
 hostname **from LazyBackup's point of view**. Tests use `127.0.0.1:<published>`
 to reach the API.
 
@@ -223,8 +230,9 @@ the failure message.
 Every scenario drives LazyBackup only through its HTTP API, then checks the
 **content** that came back: full manifests (path, type, mode, size, sha256,
 symlink target), database checksums over ordered queries, git refs + `git fsck`,
-age headers and out-of-band decryption. A full run is 197 tests (196 pass, 1
-skipped: the recovery-kit case that needs a fixed instance URL). UI failures
+age headers and out-of-band decryption. A full run is 225 tests (224 pass, 1
+skipped: the MySQL 8 default `caching_sha2_password` bug B6; the recovery-kit
+DR drill is now a real test on dedicated `lb-dr`/`lazybro-dr`). UI failures
 save a screenshot under `.work/artifacts/`.
 
 | Files | Group | Covers |
@@ -245,9 +253,10 @@ save a screenshot under `.work/artifacts/`.
 | `102`–`111` | deduplicated streaming | incremental path dedup from local/GNU and BusyBox-find servers (full-tar stream fallback, `Full source tar:` line, byte-exact restore); incremental S3 prefix source (no temp dirs, catalog reuse, S3 restore); deduplicated path/Git/single-file restores onto SSH hosts (stream: tar over SSH, sibling temp dir + rename, merge in place, host without rsync); S3/SSH pack-index cache (`Index cache:` lines, cached restore planning, cache removed with the config); dedup-aware disk preflight (fake 1 PiB history) and its abort rule (`Not enough disk space to start this run:` before pre-backup commands for a staged S3 archive, a local archive destination and an archive linked copy; the same config with dedup streams and runs); BusyBox-tar full-tar fallback with a hard link and a non-UTF-8 name, single-file source; deduplicated Docker volume (local + `ssh-docker`), SQLite (local + `ssh-a`), MariaDB/MySQL and PostgreSQL restores byte/row-exact; downloads of deduplicated volume/SQLite/encrypted (`.age`, decrypted out of band) backups matching manifest `contentSha256`/`rawSize`; linked copies of a dedup parent (dedup copy streamed, plain copy staged) restoring byte-exact; chunk GC manifest cache on versioned S3/SSH destinations (`manifests read: 1 downloaded …, N from cache`, retention prunes the deleted version's entry, a corrupted entry is re-read, byte-exact restore). Every landing/restore/download/copy asserts the exact `Deduplicated …: streaming|staging …` line for the running image (`src/lib/dedup-modes.ts`: `auto` vs `DEDUP_ARCHIVE_STAGING=stream`) |
 | `112`–`116` | dedup verify / repair | local, age-encrypted S3 and SSH destinations: quick check blind to a same-size pack byte flip, deep check detects corrupt/deleted packs and truncated `.idx.age` (`problems`, affected `artifactDamage` rows only), one `backup.verify_failed` webhook, damaged restore fails cleanly without a target, repair retires packs/indexes and salvages chunks, a new backup re-uploads, healed runs restore byte-for-byte, a run whose data is gone stays `Damaged`; `read_only` quick verify 200/deep+repair 403, repair 400 without confirm / 409 without damage or during a backup; real-browser Verify dialog problems + Repair confirmation + History `Damaged` badge/alert |
 | `117`–`121` | Bro Space verify / repair | deduplicated backups on a friend's disk: LB↔LB mailbox deep/quick checks stay `waiting` until the friend syncs, a same-size pack byte flip on `lb-peer` (`peer-pack-corrupt`, only affected runs marked) and deleted pack+index (quick check, re-uploaded index from the catalog, forgotten pack) are repaired and healed by a new backup with markers cleared and a byte-exact restore; direct transport (synchronous check without waiting, direct pack/index delete, direct restore); real LazyBro (deep stays `waiting` while stopped, cancel a waiting check drops pending work, corruption on its disk detected/repaired/healed, whole-pack recall restore); a `waiting` verification and its pending checks survive an `lb` container restart and finish OK when `lb-peer` syncs |
-| `122`–`129` | fidelity / selective restore / restore tests | `122`: MariaDB scheduled `EVENT` dumped+restored and one `GRANT EVENT` warning for a user without EVENT; `preserveMetadata` over SSH (hard links, user xattrs, sparse files, numeric uid/gid, validate capability probe, 400 with dedup/encryption; ACL binaries absent in the fixture image); `restore.failed` webhook once with `restoreId`/`restoreTarget` while cancel and pre-job 400 stay silent. `123`: browse/list/search/download/selective restore for local tree, SSH tree, S3 tree (0644/0755), local dedup, S3 dedup+encrypted and encrypted archive (bytes/modes/owners, untouched neighbours, root/parent mode+mtime). `124`: selective Docker volume restore keeps an existing 999:999 0700 root, parents/neighbours and file permissions; Bro Space dedup listing/download/restore answer 202 `waiting` and succeed after the recall. `125`: traversal/absolute/symlink-escape rejection in local+SSH trees without leaking outside files; `read_only` 403 on listing/download. `126`: real-browser Browse files → folder → search → select → restore. `127`: restore tests `ok` for PostgreSQL, MariaDB, SQLite, Docker volume, path tree, dedup path and Git with sources intact, temp/container cleanup and the Prometheus success metric. `128`: corrupt artifact → `failed` + one `backup.restore_test_failed` per streak (ok resets, later failure alerts again); failed/cancelled DB restore tests clean up containers and temp entries, cancel stays silent. `129`: instance 400, `read_only` GET 200/POST 403, MCP `test_restore`, Bro peer and no-Docker `unavailable` without webhooks |
+| `122`–`129` | fidelity / selective restore / restore tests | `122`: MariaDB scheduled `EVENT` dumped+restored and one `GRANT EVENT` warning for a user without EVENT; `preserveMetadata` over SSH (hard links, user xattrs, real POSIX ACLs, sparse files, numeric uid/gid, validate capability probe, 400 with dedup/encryption); `restore.failed` webhook once with `restoreId`/`restoreTarget` while cancel and pre-job 400 stay silent. `123`: browse/list/search/download/selective restore for local tree, SSH tree, S3 tree (0644/0755), local dedup, S3 dedup+encrypted and encrypted archive (bytes/modes/owners, untouched neighbours, root/parent mode+mtime). `124`: selective Docker volume restore keeps an existing 999:999 0700 root, parents/neighbours and file permissions; Bro Space dedup listing/download/restore answer 202 `waiting` and succeed after the recall. `125`: traversal/absolute/symlink-escape rejection in local+SSH trees without leaking outside files; `read_only` 403 on listing/download. `126`: real-browser Browse files → folder → search → select → restore. `127`: restore tests `ok` for PostgreSQL, MariaDB, SQLite, Docker volume, path tree, dedup path and Git with sources intact, temp/container cleanup and the Prometheus success metric. `128`: corrupt artifact → `failed` + one `backup.restore_test_failed` per streak (ok resets, later failure alerts again); failed/cancelled DB restore tests clean up containers and temp entries, cancel stays silent. `129`: instance 400, `read_only` GET 200/POST 403, MCP `test_restore`, Bro peer and no-Docker `unavailable` without webhooks |
+| `140`–`148` | DR / passkeys / ACL / MySQL 8 / UI / selective metadata | `140`: full recovery-kit DR drill on dedicated `lb-dr` + real `lazybro-dr` (encrypted path backup + passphrase-wrapped instance backup delivered to LazyBro; destroy `lb-dr` with its data volume; `/api/recovery` rejects invalid kit, imports the real kit, waits for inventory, fetches the archive, rejects a wrong passphrase without changes, stages the right one, restart applies it; old password, configs, age/SSH keys, history and friend are back; the pre-disaster encrypted backup restores byte-for-byte; non-fresh instances refuse the kit). `142`: manual DR from a History-downloaded instance archive (age CLI + tar unpack, replace a fresh instance's database, real app boots and restores an encrypted dedup S3 backup; also documents the SQLite `-wal`/`-shm` docs gap A11). `143`: Chromium virtual-authenticator passkeys on `lb-passkey` through a secure `http://localhost:3000` proxy (`AUTH_PUBLIC_URL` rpID/origin): register, logout + passkey login, passkey-only lock (password removed), passkey step-up to mint an API token, refusal to delete the last passkey without a password, delete after restoring one, anonymous API 401. `144`: real POSIX ACLs + xattrs survive `preserveMetadata` server→local→server and server→server direct (sshd images now ship `acl`/`attr`; hard links, owners and sparse files checked too). `145`: MySQL 8.0 native dump/restore with EVENT, routine, trigger and view; in-place restore and restore to another database; restore test `ok` (temporary `mysql:8.0` container, 2 tables/20 rows); corrupt dump → failed restore; skipped test for MySQL 8 default `caching_sha2_password` (B6). `146`: password-only server transfer refusal, `convert-to-key` clears the stored password, real SSH login with the new vault key and a working backup; wrong stored password fails cleanly keeping credentials and authorized_keys. `147`: real-browser first-run password setup, server form (+ Test connection), backup form, Run now with live log, History row, restore confirmation dialog, Restore test dialog showing passed, Settings save; no console/page errors or 5xx; mobile-width pass over all navbar pages with no horizontal overflow. `148`: direct server→server `preserveMetadata` plus a selective restore keep hard links, xattr, ACL and numeric owners |
 
-Group helpers live in `src/lib/<group>.ts` (dedup helpers in `src/lib/dedup.ts`). Background research used to write
+Group helpers live in `src/lib/<group>.ts` (dedup helpers in `src/lib/dedup.ts`; recovery service lifecycle/API helpers in `src/lib/recovery.ts`). Background research used to write
 the scenarios: `docs/api-contracts.md` (exact payloads, verified against the
 Zod schemas) and `docs/runtime-requirements.md` (runtime tools, guards and the
 scenario catalog with P0/P1/P2 ids).
@@ -266,7 +275,7 @@ enabled again.
 
 | Test | Bug |
 |---|---|
-| `64-bro-instance-recovery` | Not a bug: a full recovery-kit rebuild needs the rebuilt instance to answer on the same URL (`http://lb:3000`) |
+| `145-mysql8` | B6: MySQL 8 default `caching_sha2_password` users fail with the runner image's MariaDB client (missing plugin) |
 | — | B4 (`read_only` `…/test` exception names POST while the route is GET) is asserted as today's behaviour, not skipped |
 
 ## GitHub Actions
