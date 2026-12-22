@@ -6,9 +6,9 @@
  *   destination and no archive passphrase (400); with one, the passphrase-
  *   wrapped archive is delivered like any other peer artifact.
  * - Recovery kits can be generated (session + step-up) and are refused by an
- *   instance that is not fresh. The full DR drill needs the rebuilt instance to
- *   answer on the same URL the friend stored, which cannot be simulated without
- *   taking over `lb`; it is documented by a skipped test.
+ *   instance that is not fresh. The full DR drill lives in
+ *   `tests/140-recovery-kit.test.ts` on dedicated `lb-dr`/`lazybro-dr` services
+ *   so the rebuilt instance can answer on the same hostname as before.
  */
 import { beforeAll, describe, expect, test } from 'bun:test';
 import { execInService, LB_PASSWORD, SERVICES, shQuote } from '../src/lib/env';
@@ -185,15 +185,4 @@ describe('64 bro instance + recovery kit', () => {
     expect(imported.text).toContain('fresh install');
     expect((await peer.get<{ peers: unknown[] }>('/api/peers')).data.peers.length).toBe(1);
   }, TEST_TIMEOUT_MS);
-
-  // The full DR drill (P2-04) is documented but skipped: the friend only
-  // reconnects to the URL it stored during pairing (`http://lb:3000`). A fresh
-  // instance has to answer there for `importKit` → `requestInventory` →
-  // `fetch` → `stage` → restart to work (src/lib/recovery/service.ts,
-  // src/lib/recovery/import-kit.ts, src/lib/peer/recovery-kit.ts). In the shared
-  // compose environment `lb` is in use by every other scenario, so taking that
-  // hostname over would break them.
-  test.skip('full peer DR rebuild via recovery kit (needs the lb hostname)', async () => {
-    expect(true).toBe(true);
-  });
 });

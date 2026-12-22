@@ -8,9 +8,8 @@
  *     server keeps hard links (same inode), user.* xattrs, sparse files and
  *     numeric uid/gid; validate reports rsync ACL/xattr support; dedup or
  *     encryption combined with preserveMetadata is rejected with 400.
- *     (The SSH fixture image ships no setfacl/getfacl binary, so ACL entries
- *     themselves cannot be created in this environment; the rsync capability
- *     probe is asserted instead.)
+ *     The SSH fixture image now ships setfacl/getfacl, so real POSIX ACL
+ *     entries are created and checked too (extended coverage in 144).
  * A3. A restore failing inside the job sends exactly one `restore.failed`
  *     webhook with restoreId/restoreTarget; a user-cancelled restore and a
  *     pre-job 400 validation stay silent.
@@ -45,6 +44,7 @@ import { MARIADB, SERVICES, execInService, shQuote } from '../src/lib/env';
 import {
   createSparseFile,
   installPaxXattrFile,
+  readXattrHexInLb,
   readXattrInLb,
   readXattrViaGnuTar,
 } from '../src/lib/fidelity';
@@ -322,6 +322,7 @@ printf 'hardlinked content\\n' > ${shQuote(`${source}/hard-a.txt`)}
 ln ${shQuote(`${source}/hard-a.txt`)} ${shQuote(`${source}/hard-b.txt`)}
 printf 'owned content\\n' > ${shQuote(`${source}/owned.txt`)}
 chown 12345:23456 ${shQuote(`${source}/owned.txt`)}
+setfacl -m u:54321:r-- ${shQuote(`${source}/owned.txt`)}
 printf 'inside dir\\n' > ${shQuote(`${source}/dir/inner.txt`)}
 chmod 750 ${shQuote(`${source}/dir`)}`
       );
@@ -392,6 +393,9 @@ chmod 750 ${shQuote(`${source}/dir`)}`
       const dstPlain = await statPath(SERVICES.lb, `${destination}/plain.txt`);
       expect(dstPlain.mode).toBe('640');
       expect(await readXattrInLb(`${destination}/xattr.txt`, XATTR_KEY)).toBe(XATTR_VALUE);
+      const localAcl = await readXattrHexInLb(`${destination}/owned.txt`, 'system.posix_acl_access');
+      expect(localAcl, 'ACL xattr on the local destination').toBeTruthy();
+      expect(localAcl!.startsWith('02000000')).toBe(true);
 
       // --- Restore back onto ssh-a ------------------------------------------
       const restore = await lb.restore(run.id, {
@@ -416,6 +420,10 @@ chmod 750 ${shQuote(`${source}/dir`)}`
       const resPlain = await statPath(SERVICES.sshA, `${restored}/plain.txt`);
       expect(resPlain.mode).toBe('640');
       expect(await readXattrViaGnuTar(SERVICES.sshA, `${restored}/xattr.txt`, XATTR_KEY, XATTR_VALUE)).toBe(1);
+      const restoredAcl = (
+        await execInService(SERVICES.sshA, `getfacl -p ${shQuote(`${restored}/owned.txt`)} 2>/dev/null`)
+      ).stdout;
+      expect(restoredAcl).toContain('user:54321:r--');
       const resDir = await statPath(SERVICES.sshA, `${restored}/dir`);
       expect(resDir.mode).toBe('750');
       // Content of sparse file: head and tail survived.
