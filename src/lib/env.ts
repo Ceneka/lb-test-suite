@@ -110,6 +110,8 @@ export type ComposeOptions = {
   allowFailure?: boolean;
   /** Max captured output per stream (default 32 MiB). */
   maxBuffer?: number;
+  /** Extra environment variables for the child process (merged over process.env). */
+  env?: Record<string, string>;
 };
 
 /** Run `docker compose -f env/compose.yml -p <project> <args...>`. */
@@ -133,6 +135,7 @@ async function runProcess(
     const { stdout, stderr } = await execFileAsync(file, args, {
       maxBuffer: options.maxBuffer ?? 32 * 1024 * 1024,
       encoding: 'utf8',
+      env: options.env ? { ...process.env, ...options.env } : process.env,
     });
     return { stdout, stderr, code: 0, output: `${stdout}${stderr}` };
   } catch (error) {

@@ -5,8 +5,8 @@
  *
  * The compose `mysql8` service is MySQL 8.0.46. Its test user uses
  * mysql_native_password because the LazyBackup runner image's MariaDB client
- * lacks the caching_sha2_password plugin (known issue B6, with a skipped test
- * at the bottom asserting the expected default-auth behaviour).
+ * once lacked the caching_sha2_password plugin (known issue B6; there is a test
+ * at the bottom for the default plugin).
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import {

@@ -102,7 +102,7 @@ cmd_up() {
 
 cmd_down() {
   echo "[lbt] stopping compose project '$PROJECT' and removing its volumes"
-  compose down -v --remove-orphans --timeout 20
+  compose --profile reliability down -v --remove-orphans --timeout 20
 }
 
 cmd_test() {

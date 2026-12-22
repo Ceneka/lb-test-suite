@@ -138,7 +138,100 @@ Paths are relative to the LazyBackup repo.
 - **Test:** the `MySQL 8 default caching_sha2_password user can be
   dumped` case in `tests/145-mysql8.test.ts` asserts the expected behaviour.
 
+### B7. A SIGKILLed streamed path restore leaves an orphan sibling temp dir — FIXED
+
+- **Status:** fixed in LazyBackup #119 for targets on this host: startup removes the temp dir of each interrupted restore. A target on another server can still keep it.
+
+- **Severity:** medium (disk clutter / confusing leftovers next to the restore
+  target). The restore itself is safe: a retry creates a new temp dir and
+  commits normally, and the failed row is recorded with the interrupted
+  message.
+- **What happens:** when a SIGKILL (`docker kill`) interrupts a restore that
+  streams a deduplicated path archive to a missing target, the extraction dir
+  `.<target>.lazybackup-restore-XXXXXX` created next to the target survives
+  forever. Startup and the maintenance pass only sweep `os.tmpdir()` entries
+  named `lazybackup-*` (older than 1 h) and `.partial` files under
+  `BACKUP_STORAGE_PATH`; the target's parent directory is never touched.
+- **Cause:** `src/lib/backup/path-stream-restore.ts:860` creates the sibling dir
+  with `fs.mkdtemp(path.join(parent, siblingTempName(target)))` and cleans it
+  only in the in-process `finally` (`:881` / `:1047`), which never runs on
+  SIGKILL. `markInterruptedRestoreRuns` (`src/lib/backup/restore-runs.ts:488`)
+  only marks the row failed and fires `restore.failed`; `sweepStaleAppTemps`
+  (`src/lib/maintenance/temp-sweep.ts:163`) never looks at restore targets.
+- **Suggested fix:** at startup (in or next to `markInterruptedRestoreRuns`,
+  where the interrupted rows and their `target_summary` are at hand) and in
+  the daily maintenance pass, remove stale `.<basename>.lazybackup-restore-*`
+  directories next to each interrupted path restore's target parent, skipping
+  symlinks and only entries older than the 1 h sweep grace (or any at startup,
+  when no restore can be running in this process yet).
+- **Test:** `tests/134-sigkill-cuts.test.ts` asserts the temp dir is gone after the restart.
+
+### B9. Native local database dumps log the whole SQL dump and raw gzip bytes — FIXED
+
+- **Status:** fixed in LazyBackup #119; startup also removes what older versions left in run logs (`tests/130-upgrade.test.ts`).
+
+- **Severity:** high for large databases / log readability. The backup itself
+  succeeds and restores correctly, but the run log contains the complete SQL
+  dump text followed by the binary gzip stream. SQLite/API text handling stops
+  at the first NUL byte in the gzip data, so anything appended after it
+  (e.g. the `Retention skipped: a restore test is reading this backup; …` line
+  on a backup that finishes during its restore test) is invisible through the
+  API/UI, and the process buffers the entire dump and archive in memory
+  instead of streaming.
+- **What happened:** a 3000-row PostgreSQL native dump on the LazyBackup host
+  (`sourceKind=local`, `dbClient=native`) produced a logOutput with the full
+  `CREATE TABLE`/`COPY` dump text and gzip bytes at the end. `SELECT
+  instr(log_output, 'Retention skipped')` was 382841, while the API returned
+  length 293078 ending at the first NUL; the restore test's retention-skip
+  line was unreachable. A run with a small local database dump shows the same
+  raw gzip magic (`\x1f\x8b`) at the end of its log.
+- **Cause:** `src/lib/database/index.ts:1291-1307` pipes `dump.stdout` into
+  `gzip.stdin` and `gzip.stdout` into the inspector/file, but then calls
+  `collectStd(dump)` and `collectStd(gzip)` (`:1300-1301`). `collectStd`
+  (`:1235-1251`) attaches `data` listeners to both children's stdout,
+  buffering their entire binary/text streams and concatenating them into
+  `stdout` (`:1307`), which `executeBackup` appends under `--- dump stdout ---`.
+- **Suggested fix:** never collect the stdout of processes whose stdout is
+  the data being piped (`pipeDumpToGzip`); collect only stderr (or make
+  `collectStd` take `{ collectStdout: false }`). `dump`/`gzip` errors already
+  arrive on stderr and via exit codes, so `stdout` can stay empty for this
+  path. (SQLite/remote streaming paths with a shell redirect are unaffected.)
+- **Test:** `tests/136-retention-restore-test.test.ts` (a second test
+  checks no dump SQL/raw bytes in a local native log; the main retention test
+  uses the server-source streaming path to verify the skip line).
+
 ## Needs attention
+
+### A13. A tick due for verify and restore test on the same config starts only the verify (hourly delay)
+
+- **Status:** by design. Both jobs would read the same backup, so the restore test waits for the next hourly tick; it is not lost.
+- **Severity:** medium. The scheduled restore test is not lost, but it is
+  silently skipped until the next verify-scheduler tick (one hour later);
+  nothing in the UI/Status says why. A config configured for both weekly
+  verify and a restore-test interval can therefore drift out of its restore
+  test interval by hours.
+- **What happened:** on a config with `dedupVerifyIntervalDays: 1`,
+  `dedupDeepVerifyIntervalDays: 1` and `restoreTestIntervalDays: 1` (plus a
+  successful run), the first scheduler tick created the deep verify row
+  (`kind=verify, status=ok, triggered_by=schedule`) but no `restore_test` row
+  at all in 17 minutes. A second config of the same tick only covered restore
+  tests when it was a different config id.
+- **Cause:** `runVerifySchedulerTick` (`src/lib/maintenance/verify-scheduler.ts:448-478`)
+  starts verify jobs first, then calls `startRestoreTestJob` for the restore
+  plan. Both jobs for one config share the single per-config slot in the
+  verify-job registry (`reserveEntry`, `src/lib/backup/verify-runs.ts:240-249`),
+  so the restore test throws `VerifyAlreadyRunningError`; the scheduler's
+  dependency wrapper (`verify-scheduler.ts:342-345`) maps every
+  `VerifyJobError` to `'skipped'`, dropping it silently until the hourly tick.
+- **Suggested fix:** do not silently skip when the conflict is with the verify
+  job started by this same tick: keep the started verify handle's `done`
+  promise and start the restore test after it settles (or return a `busy`
+  result and schedule a short retry rather than waiting for the next hourly
+  tick). If read-only verify and restore tests are safe to overlap, the
+  registry could allow that pair explicitly.
+- **Test:** `tests/135-scheduled-checks.test.ts` (opt-in, ~15 min) covers both
+  scheduled jobs on separate configs; the same-config collision was observed
+  while developing it and is recorded here.
 
 ### A1. Restoring an old run can return another run's data — FIXED
 

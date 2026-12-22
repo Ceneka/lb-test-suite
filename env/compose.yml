@@ -25,6 +25,13 @@ x-lb-env: &lb-env
   # check and metrics omit the cached update gauges.
   DISABLE_UPDATE_CHECK: "true"
 
+# The SIGKILL restore-cut scenario forces the streamed dedup restore path
+# (documented `DEDUP_ARCHIVE_STAGING=stream`) so its sibling extraction dir is
+# observable deterministically.
+x-cuts-env: &cuts-env
+  <<: *lb-env
+  DEDUP_ARCHIVE_STAGING: "stream"
+
 x-lb-service: &lb-service
   image: ${LBT_IMAGE:-lbt-lazybackup:dev}
   restart: "no"
@@ -140,6 +147,95 @@ services:
       - ui-backups:/backups
       - ui-src:/data
       - docker-tmp:/tmp
+
+  # ---- Reliability scenarios (130–137): private LazyBackup instances --------
+  # These stop/kill/upgrade their own instance, so they never use the shared
+  # `lb` service. They live behind the `reliability` profile: `bin/lbt up`
+  # does not start them; each scenario starts its service on demand with
+  # `docker compose --profile reliability up -d --no-deps <service>` and
+  # `bin/lbt down` removes them (containers + their declared volumes).
+  lb-rel-upgrade:
+    image: ${LBT_REL_UPGRADE_IMAGE:-lbt-lazybackup:dev}
+    <<: *lb-service
+    profiles: ["reliability"]
+    networks:
+      - default
+      - frontend
+    volumes:
+      - rel-upgrade-data:/app/data
+      - rel-upgrade-backups:/backups
+      - rel-upgrade-src:/data
+  lb-rel-cron:
+    <<: *lb-service
+    profiles: ["reliability"]
+    networks:
+      - default
+      - frontend
+    volumes:
+      - rel-cron-data:/app/data
+      - rel-cron-backups:/backups
+      - rel-cron-src:/data
+  lb-rel-retry:
+    <<: *lb-service
+    profiles: ["reliability"]
+    networks:
+      - default
+      - frontend
+    volumes:
+      - rel-retry-data:/app/data
+      - rel-retry-backups:/backups
+      - rel-retry-src:/data
+  lb-rel-catchup-on:
+    <<: *lb-service
+    profiles: ["reliability"]
+    networks:
+      - default
+      - frontend
+    volumes:
+      - rel-catchup-on-data:/app/data
+      - rel-catchup-on-backups:/backups
+      - rel-catchup-on-src:/data
+  lb-rel-catchup-off:
+    <<: *lb-service
+    profiles: ["reliability"]
+    networks:
+      - default
+      - frontend
+    volumes:
+      - rel-catchup-off-data:/app/data
+      - rel-catchup-off-backups:/backups
+      - rel-catchup-off-src:/data
+  lb-rel-cuts:
+    <<: *lb-service
+    environment: *cuts-env
+    profiles: ["reliability"]
+    networks:
+      - default
+      - frontend
+    volumes:
+      - rel-cuts-data:/app/data
+      - rel-cuts-backups:/backups
+      - rel-cuts-src:/data
+  lb-rel-sched:
+    <<: *lb-service
+    profiles: ["reliability"]
+    networks:
+      - default
+      - frontend
+    volumes:
+      - rel-sched-data:/app/data
+      - rel-sched-backups:/backups
+      - rel-sched-src:/data
+  lb-rel-retention:
+    <<: *lb-service
+    profiles: ["reliability"]
+    networks:
+      - default
+      - frontend
+    volumes:
+      - rel-retention-data:/app/data
+      - rel-retention-backups:/backups
+      - rel-retention-src:/data
 
   # ---- Real LazyBro client ---------------------------------------------------
   # Outbound-only agent from LazyBro's `bro/` source, built by scripts/build.sh
@@ -484,3 +580,27 @@ volumes:
   ui-backups:
   ui-src:
   mysql8-data:
+  rel-upgrade-data:
+  rel-upgrade-backups:
+  rel-upgrade-src:
+  rel-cron-data:
+  rel-cron-backups:
+  rel-cron-src:
+  rel-retry-data:
+  rel-retry-backups:
+  rel-retry-src:
+  rel-catchup-on-data:
+  rel-catchup-on-backups:
+  rel-catchup-on-src:
+  rel-catchup-off-data:
+  rel-catchup-off-backups:
+  rel-catchup-off-src:
+  rel-cuts-data:
+  rel-cuts-backups:
+  rel-cuts-src:
+  rel-sched-data:
+  rel-sched-backups:
+  rel-sched-src:
+  rel-retention-data:
+  rel-retention-backups:
+  rel-retention-src:
