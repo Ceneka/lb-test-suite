@@ -110,6 +110,33 @@ Paths are relative to the LazyBackup repo.
   `src/lib/backup/verify-runs.ts`).
 - **Test:** `tests/112-dedup-verify-local.test.ts` (second case).
 
+### B6. A SIGKILLed streamed path restore leaves an orphan sibling temp dir
+
+- **Severity:** medium (disk clutter / confusing leftovers next to the restore
+  target). The restore itself is safe: a retry creates a new temp dir and
+  commits normally, and the failed row is recorded with the interrupted
+  message.
+- **What happens:** when a SIGKILL (`docker kill`) interrupts a restore that
+  streams a deduplicated path archive to a missing target, the extraction dir
+  `.<target>.lazybackup-restore-XXXXXX` created next to the target survives
+  forever. Startup and the maintenance pass only sweep `os.tmpdir()` entries
+  named `lazybackup-*` (older than 1 h) and `.partial` files under
+  `BACKUP_STORAGE_PATH`; the target's parent directory is never touched.
+- **Cause:** `src/lib/backup/path-stream-restore.ts:860` creates the sibling dir
+  with `fs.mkdtemp(path.join(parent, siblingTempName(target)))` and cleans it
+  only in the in-process `finally` (`:881` / `:1047`), which never runs on
+  SIGKILL. `markInterruptedRestoreRuns` (`src/lib/backup/restore-runs.ts:488`)
+  only marks the row failed and fires `restore.failed`; `sweepStaleAppTemps`
+  (`src/lib/maintenance/temp-sweep.ts:163`) never looks at restore targets.
+- **Suggested fix:** at startup (in or next to `markInterruptedRestoreRuns`,
+  where the interrupted rows and their `target_summary` are at hand) and in
+  the daily maintenance pass, remove stale `.<basename>.lazybackup-restore-*`
+  directories next to each interrupted path restore's target parent, skipping
+  symlinks and only entries older than the 1 h sweep grace (or any at startup,
+  when no restore can be running in this process yet).
+- **Test:** `tests/134-sigkill-cuts.test.ts` (assertion kept as a skipped
+  `LB-BUG` test; the rest of the SIGKILL scenario passes).
+
 ## Needs attention
 
 ### A1. Restoring an old run can return another run's data — FIXED

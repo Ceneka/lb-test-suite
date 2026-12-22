@@ -25,6 +25,13 @@ x-lb-env: &lb-env
   # check and metrics omit the cached update gauges.
   DISABLE_UPDATE_CHECK: "true"
 
+# The SIGKILL restore-cut scenario forces the streamed dedup restore path
+# (documented `DEDUP_ARCHIVE_STAGING=stream`) so its sibling extraction dir is
+# observable deterministically.
+x-cuts-env: &cuts-env
+  <<: *lb-env
+  DEDUP_ARCHIVE_STAGING: "stream"
+
 x-lb-service: &lb-service
   image: ${LBT_IMAGE:-lbt-lazybackup:dev}
   restart: "no"
@@ -129,6 +136,7 @@ services:
       - rel-catchup-off-src:/data
   lb-rel-cuts:
     <<: *lb-service
+    environment: *cuts-env
     profiles: ["reliability"]
     networks:
       - default
