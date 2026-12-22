@@ -53,6 +53,9 @@ export type RepairResultPayload = {
   writtenPacks: number;
   lostChunks: number;
   skipped: Array<{ object: string; reason: string }>;
+  /** Broker/peer repair: indexes/manifests re-uploaded to the friend. */
+  reuploadedIndexes?: string[];
+  reuploadedManifests?: string[];
 };
 
 export type RepairRunResult = {

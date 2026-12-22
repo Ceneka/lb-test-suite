@@ -201,6 +201,12 @@ export async function publishedPort(
 
 const baseUrlCache = new Map<string, string>();
 
+/** Drop a cached published URL (e.g. after a container restart changed it). */
+export function clearBaseUrlCache(service?: 'lb' | 'lb-peer'): void {
+  if (service) baseUrlCache.delete(service);
+  else baseUrlCache.clear();
+}
+
 /** Base URL of a LazyBackup instance reachable from the test runner. */
 export async function baseUrlFor(service: 'lb' | 'lb-peer' = 'lb'): Promise<string> {
   const cached = baseUrlCache.get(service);
