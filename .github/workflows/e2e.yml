@@ -110,7 +110,9 @@ jobs:
       - name: Run scenarios
         run: |
           mkdir -p artifacts
-          bin/lbt test --reporter=junit --reporter-outfile=artifacts/junit.xml ${TEST_FILTER}
+          # Default to ./tests: a bare `bun test` also picks up the unit tests of
+          # the LazyBackup checkout in lazybackup-src/, which has no node_modules.
+          bin/lbt test --reporter=junit --reporter-outfile=artifacts/junit.xml ${TEST_FILTER:-./tests}
 
       - name: Collect environment logs
         if: always()
