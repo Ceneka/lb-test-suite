@@ -103,6 +103,8 @@ export type RestoreOptions = {
   databaseName?: string;
   targetServerId?: string | null;
   allowRetarget?: boolean;
+  /** Selective restore: relative paths (files or folders) to restore instead of the whole backup. */
+  includePaths?: string[];
 };
 
 export type WaitForRunOptions = {
@@ -406,6 +408,7 @@ export class LbClient {
     if (options.volumeName !== undefined) body.volumeName = options.volumeName;
     if (options.databaseName !== undefined) body.databaseName = options.databaseName;
     if (options.targetServerId !== undefined) body.targetServerId = options.targetServerId;
+    if (options.includePaths !== undefined) body.includePaths = options.includePaths;
     // A restore to a different path/host is an explicit retarget in LazyBackup.
     body.allowRetarget = options.allowRetarget ?? true;
 
@@ -433,6 +436,34 @@ export class LbClient {
       }
       throw error;
     }
+  }
+
+  /**
+   * Raw GET with this client's session cookie (for binary bodies such as file
+   * downloads). Non-2xx responses are returned instead of thrown.
+   */
+  async rawGet(apiPath: string): Promise<{
+    status: number;
+    headers: Headers;
+    bytes: Uint8Array;
+  }> {
+    const headers = new Headers({ Origin: this.baseUrl, Accept: '*/*' });
+    if (this.cookies.size > 0) {
+      headers.set(
+        'Cookie',
+        [...this.cookies.entries()].map(([name, value]) => `${name}=${value}`).join('; ')
+      );
+    }
+    const response = await fetch(`${this.baseUrl}${apiPath}`, {
+      headers,
+      redirect: 'manual',
+    });
+    this.storeCookies(response.headers);
+    return {
+      status: response.status,
+      headers: response.headers,
+      bytes: new Uint8Array(await response.arrayBuffer()),
+    };
   }
 
   /** Download a run's artifact (a directory tree arrives as .tar.gz). */
