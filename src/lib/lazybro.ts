@@ -3,9 +3,10 @@
  *
  * LazyBro (LazyBackup's outbound-only `bro/` agent) binds 127.0.0.1 inside its
  * compose service, so every local API call runs *inside* the container through
- * `docker compose exec` with Bun: the request reads the local API token from
- * `/data/config.json` and sends the headers `validateLocalControlRequest`
- * requires (token plus CSRF/content-type on mutations).
+ * `docker compose exec` with shell + curl (the slim runtime image has no Bun):
+ * the request reads the local API token from `/data/config.json` and sends the
+ * headers `validateLocalControlRequest` requires (token plus CSRF/content-type
+ * on mutations).
  *
  * The service is shared by scenarios 98 and 99. Every scenario that calls the
  * local API or stops/starts the container serializes through
@@ -112,23 +113,24 @@ export function withLazyBroLock<T>(fn: () => Promise<T>): Promise<T> {
 type LocalApiRaw = { status: number; text: string };
 
 const LOCAL_API_SCRIPT = `
-(async () => {
-  const fs = require('node:fs');
-  const req = JSON.parse(process.env.LBT_LAZYBRO_REQUEST);
-  const cfg = JSON.parse(fs.readFileSync(${JSON.stringify(LAZYBRO_CONFIG_PATH)}, 'utf8'));
-  const headers = { 'X-LazyBro-Token': cfg.localApiToken };
-  if (req.method !== 'GET') {
-    headers['X-LazyBro-CSRF'] = '1';
-    headers['Content-Type'] = 'application/json';
-  }
-  const res = await fetch('http://127.0.0.1:' + (cfg.port || ${LAZYBRO_PORT}) + req.path, {
-    method: req.method,
-    headers,
-    body: req.body === null || req.body === undefined ? undefined : JSON.stringify(req.body),
-  });
-  const text = await res.text();
-  process.stdout.write(JSON.stringify({ status: res.status, text }));
-})();
+set -eu
+tok=$(sed -n 's/^  "localApiToken": "\\([^"]*\\)".*/\\1/p' /data/config.json)
+port=$(sed -n 's/^  "port": \\([0-9][0-9]*\\).*/\\1/p' /data/config.json)
+case "$port" in ''|0) port=${LAZYBRO_PORT} ;; esac
+body=$(mktemp /tmp/lbt-lazybro-body.XXXXXX)
+status=$(mktemp /tmp/lbt-lazybro-status.XXXXXX)
+request=$(mktemp /tmp/lbt-lazybro-request.XXXXXX)
+trap 'rm -f "$body" "$status" "$request"' EXIT
+set -- -sS -o "$body" -w '%{http_code}' -H "X-LazyBro-Token: $tok"
+if [ "$LBT_LAZYBRO_METHOD" != GET ]; then
+  printf '%s' "$LBT_LAZYBRO_BODY" > "$request"
+  set -- "$@" -X "$LBT_LAZYBRO_METHOD" -H 'X-LazyBro-CSRF: 1' -H 'Content-Type: application/json' --data-binary "@$request"
+fi
+code=0
+curl "$@" "http://127.0.0.1:$port$LBT_LAZYBRO_PATH" > "$status" || code=$?
+if [ "$code" -ne 0 ]; then exit "$code"; fi
+printf '%s\\n' "$(cat "$status")"
+cat "$body"
 `;
 
 async function lazyBroRequestRaw(
@@ -139,10 +141,12 @@ async function lazyBroRequestRaw(
   if (!apiPath.startsWith('/api/')) {
     throw new Error(`Refusing non-API LazyBro path ${JSON.stringify(apiPath)}`);
   }
-  const result = await execInService(SERVICES.lazybro, `bun -e ${shQuote(LOCAL_API_SCRIPT)}`, {
+  const result = await execInService(SERVICES.lazybro, LOCAL_API_SCRIPT, {
     allowFailure: true,
     env: {
-      LBT_LAZYBRO_REQUEST: JSON.stringify({ method, path: apiPath, body: body ?? null }),
+      LBT_LAZYBRO_METHOD: method,
+      LBT_LAZYBRO_PATH: apiPath,
+      LBT_LAZYBRO_BODY: body === undefined ? '' : JSON.stringify(body),
     },
   });
   if (result.code !== 0) {
@@ -151,21 +155,21 @@ async function lazyBroRequestRaw(
         `${result.output.trim().slice(0, 800)}`
     );
   }
-  const stdout = result.stdout.trim();
-  let envelope: { status?: unknown; text?: unknown };
-  try {
-    envelope = JSON.parse(stdout) as { status?: unknown; text?: unknown };
-  } catch {
+  const stdout = result.stdout;
+  const newline = stdout.indexOf('\n');
+  if (newline === -1) {
     throw new Error(
-      `LazyBro API ${method} ${apiPath} returned unreadable output: ${stdout.slice(0, 500)}`
+      `LazyBro API ${method} ${apiPath} returned an unreadable envelope: ${stdout.slice(0, 500)}`
     );
   }
-  if (typeof envelope.status !== 'number' || typeof envelope.text !== 'string') {
+  const status = Number(stdout.slice(0, newline).trim());
+  const text = stdout.slice(newline + 1);
+  if (!Number.isInteger(status) || status < 100 || status > 599) {
     throw new Error(
-      `LazyBro API ${method} ${apiPath} returned an unexpected envelope: ${stdout.slice(0, 500)}`
+      `LazyBro API ${method} ${apiPath} returned an unexpected status: ${stdout.slice(0, 500)}`
     );
   }
-  return { status: envelope.status, text: envelope.text };
+  return { status, text };
 }
 
 async function lazyBroRequest<T>(method: 'GET' | 'POST', apiPath: string, body?: unknown): Promise<T> {

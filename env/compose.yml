@@ -90,24 +90,12 @@ services:
       - lazybro-share:/share
     healthcheck:
       test:
-        - CMD
-        - bun
-        - -e
+        - CMD-SHELL
         - |
-          (async () => {
-            const fs = require('node:fs');
-            let cfg;
-            try { cfg = JSON.parse(fs.readFileSync('/data/config.json', 'utf8')); } catch { process.exit(1); }
-            if (!cfg.localApiToken) process.exit(1);
-            try {
-              const res = await fetch('http://127.0.0.1:' + (cfg.port || 3789) + '/api/health', {
-                headers: { 'X-LazyBro-Token': cfg.localApiToken },
-                signal: AbortSignal.timeout(3000),
-              });
-              const body = await res.json();
-              process.exit(res.ok && body && body.ok === true ? 0 : 1);
-            } catch { process.exit(1); }
-          })();
+          set -eu
+          tok=$$(sed -n 's/^  "localApiToken": "\([^"]*\)".*/\1/p' /data/config.json)
+          [ -n "$$tok" ]
+          curl -fsS -H "X-LazyBro-Token: $$tok" http://127.0.0.1:3789/api/health >/dev/null
       interval: 2s
       timeout: 5s
       start_period: 5s
