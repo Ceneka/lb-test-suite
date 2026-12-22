@@ -512,7 +512,7 @@ chmod 750 ${shQuote(`${source}/dir`)}`
         expect(body.event).toBe('restore.failed');
         expect(body.title).toBe('Restore failed');
         expect(body.restoreId).toBe(failedRow!.id);
-        expect(body.restoreTarget).toBe(`${serverId} · /etc`);
+        expect(body.restoreTarget).toBe(`${serverName} · /etc`);
         expect(body.historyId).toBe(run.id);
         expect(body.configId).toBe(config.id);
         expect(String(body.error)).toContain('Refusing to restore');
