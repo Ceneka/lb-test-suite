@@ -137,6 +137,38 @@ Paths are relative to the LazyBackup repo.
 - **Test:** `tests/134-sigkill-cuts.test.ts` (assertion kept as a skipped
   `LB-BUG` test; the rest of the SIGKILL scenario passes).
 
+### B7. Native local database dumps log the whole SQL dump and raw gzip bytes
+
+- **Severity:** high for large databases / log readability. The backup itself
+  succeeds and restores correctly, but the run log contains the complete SQL
+  dump text followed by the binary gzip stream. SQLite/API text handling stops
+  at the first NUL byte in the gzip data, so anything appended after it
+  (e.g. the `Retention skipped: a restore test is reading this backup; …` line
+  on a backup that finishes during its restore test) is invisible through the
+  API/UI, and the process buffers the entire dump and archive in memory
+  instead of streaming.
+- **What happened:** a 3000-row PostgreSQL native dump on the LazyBackup host
+  (`sourceKind=local`, `dbClient=native`) produced a logOutput with the full
+  `CREATE TABLE`/`COPY` dump text and gzip bytes at the end. `SELECT
+  instr(log_output, 'Retention skipped')` was 382841, while the API returned
+  length 293078 ending at the first NUL; the restore test's retention-skip
+  line was unreachable. A run with a small local database dump shows the same
+  raw gzip magic (`\x1f\x8b`) at the end of its log.
+- **Cause:** `src/lib/database/index.ts:1291-1307` pipes `dump.stdout` into
+  `gzip.stdin` and `gzip.stdout` into the inspector/file, but then calls
+  `collectStd(dump)` and `collectStd(gzip)` (`:1300-1301`). `collectStd`
+  (`:1235-1251`) attaches `data` listeners to both children's stdout,
+  buffering their entire binary/text streams and concatenating them into
+  `stdout` (`:1307`), which `executeBackup` appends under `--- dump stdout ---`.
+- **Suggested fix:** never collect the stdout of processes whose stdout is
+  the data being piped (`pipeDumpToGzip`); collect only stderr (or make
+  `collectStd` take `{ collectStdout: false }`). `dump`/`gzip` errors already
+  arrive on stderr and via exit codes, so `stdout` can stay empty for this
+  path. (SQLite/remote streaming paths with a shell redirect are unaffected.)
+- **Test:** `tests/136-retention-restore-test.test.ts` (skipped `LB-BUG` test
+  checks no dump SQL/raw bytes in a local native log; the main retention test
+  uses the server-source streaming path to verify the skip line).
+
 ## Needs attention
 
 ### A1. Restoring an old run can return another run's data — FIXED
