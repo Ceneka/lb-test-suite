@@ -110,26 +110,29 @@ Paths are relative to the LazyBackup repo.
   `src/lib/backup/verify-runs.ts`).
 - **Test:** `tests/112-dedup-verify-local.test.ts` (second case).
 
-### B6. MySQL 8 default `caching_sha2_password` users cannot be used by the runner image
+### B6. MySQL 8 default `caching_sha2_password` users fail in the test image's MariaDB client
 
-- **Severity:** medium-high for MySQL 8 users. The default authentication plugin
-  of MySQL 8 is `caching_sha2_password`; the LazyBackup runner image ships
-  Alpine's `mariadb-client` (11.8), whose client fails to load that plugin.
-- **What happened:** `mysql`/`mysqldump` (the MariaDB symlinks in the image)
-  connecting to a MySQL 8.0.46 server with a default-auth user failed with:
-  `ERROR 1045 (28000): Plugin caching_sha2_password could not be loaded: Error
-  loading shared library /usr/lib/mariadb/plugin/caching_sha2_password.so: No
-  such file or directory`. A user created with `IDENTIFIED WITH
-  mysql_native_password` works (used by the rest of `tests/145-mysql8.test.ts`).
-- **Scope:** `dbEngine=mysql` with `dbClient=native` (and any `docker exec`
-  path that runs the same client inside a container) against MySQL 8 servers
-  using the default auth plugin, unless the operator creates a
-  `mysql_native_password` user.
-- **Fix:** ship a MySQL client with `caching_sha2_password` support for
-  `dbEngine=mysql` (e.g. install Oracle's `mysql-client`/`mysqldump` in the
-  runner image, or the Alpine/MariaDB plugin package that provides
-  `/usr/lib/mariadb/plugin/caching_sha2_password.so` and verify with a real
-  MySQL 8 default-auth user), or document the `mysql_native_password` workaround.
+- **Severity:** medium for the test environment and custom images; the product
+  itself only shells out to the client binaries. The official LazyBackup image
+  deliberately ships no DB clients (`docs/install.md`), and the suite's derived
+  image (`env/images/lb/Dockerfile`) adds Alpine's `mariadb-client` (11.8),
+  whose `mysql`/`mysqldump` symlinks fail to load MySQL 8's default auth plugin.
+- **What happened:** connecting to the MySQL 8.0.46 compose service with a
+  default-auth user failed with: `ERROR 1045 (28000): Plugin
+  caching_sha2_password could not be loaded: Error loading shared library
+  /usr/lib/mariadb/plugin/caching_sha2_password.so: No such file or directory`
+  (`src/lib/database/index.ts:134-143` calls `mysqldump`/`mysql`). A user
+  created with `IDENTIFIED WITH mysql_native_password` works and is used by the
+  rest of `tests/145-mysql8.test.ts`.
+- **Scope:** `dbEngine=mysql` with `dbClient=native` using a MySQL 8 server
+  whose user uses the default auth plugin, when the LazyBackup host has only
+  Alpine's MariaDB client. A custom image with Oracle's `mysql-client` (or an
+  SSH source host with a compatible client) is unaffected.
+- **Fix:** in the test fixture image (`env/images/lb/Dockerfile`) install a
+  MySQL client that ships `caching_sha2_password` (Oracle `mysql-client` or the
+  MariaDB plugin package), or keep creating MySQL 8 test users with
+  `mysql_native_password` (what the main 145 test does); optionally document
+  the client requirement for MySQL 8 default-auth users.
 - **Test:** the skipped `MySQL 8 default caching_sha2_password user can be
   dumped` case in `tests/145-mysql8.test.ts` asserts the expected behaviour.
 

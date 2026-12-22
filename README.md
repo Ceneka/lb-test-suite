@@ -231,7 +231,7 @@ Every scenario drives LazyBackup only through its HTTP API, then checks the
 **content** that came back: full manifests (path, type, mode, size, sha256,
 symlink target), database checksums over ordered queries, git refs + `git fsck`,
 age headers and out-of-band decryption. A full run is 225 tests (224 pass, 1
-skipped: the MySQL 8 default `caching_sha2_password` bug B6; the recovery-kit
+skipped: the MySQL 8 default `caching_sha2_password` test-image gap B6; the recovery-kit
 DR drill is now a real test on dedicated `lb-dr`/`lazybro-dr`). UI failures
 save a screenshot under `.work/artifacts/`.
 
@@ -275,7 +275,7 @@ enabled again.
 
 | Test | Bug |
 |---|---|
-| `145-mysql8` | B6: MySQL 8 default `caching_sha2_password` users fail with the runner image's MariaDB client (missing plugin) |
+| `145-mysql8` | B6: MySQL 8 default `caching_sha2_password` users fail with the test image's MariaDB client (missing plugin) |
 | — | B4 (`read_only` `…/test` exception names POST while the route is GET) is asserted as today's behaviour, not skipped |
 
 ## GitHub Actions
