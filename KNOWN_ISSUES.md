@@ -101,6 +101,15 @@ Paths are relative to the LazyBackup repo.
 - **Test:** `tests/71-api-tokens.test.ts` asserts the current GET/405
   behaviour (server POST 200, S3 POST 405).
 
+### B5. After-run verification could fail as "backup kept running" — FIXED
+
+- **Cause:** history times have one-second precision, so a run that started and
+  ended in the same second as the check counted as active in all three retries,
+  and real remaining damage ended as `failed` instead of `problems`.
+- **Fix:** retries start in the next second (`waitForBackupIdle` in
+  `src/lib/backup/verify-runs.ts`).
+- **Test:** `tests/112-dedup-verify-local.test.ts` (second case).
+
 ## Needs attention
 
 ### A1. Restoring an old run can return another run's data — FIXED
