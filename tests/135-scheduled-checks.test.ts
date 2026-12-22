@@ -13,7 +13,7 @@
  * The single ~15-minute tick must start BOTH a deep verification and a restore
  * test on its own (`triggeredBy: 'schedule'`, both `ok`).
  *
- * They live on separate configs because (KNOWN_ISSUES.md B8) a tick that starts
+ * They live on separate configs because (KNOWN_ISSUES.md A13) a tick that starts
  * a verify job for a config reserves that config's single verify_jobs/registry
  * slot; the restore test for the SAME config then hits VerifyAlreadyRunningError
  * and is silently skipped until the next hourly tick.
