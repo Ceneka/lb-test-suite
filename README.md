@@ -74,6 +74,8 @@ Keep the environment after `all` fails with `LBT_KEEP=1 bin/lbt all`.
 | `LBT_PROJECT` | `lbt` | Compose project name; gives each environment its own containers, network and volumes |
 | `LBT_PASSWORD` | `lbt-test-password-123` | App password the tests set/log in with |
 | `LBT_KEEP` | `0` | `1` keeps the environment after `bin/lbt all` |
+| `LBT_UPGRADE_FROM_IMAGE` | `ghcr.io/ceneka/lazybackup:v0.9.1` | Baseline image for scenario 130 (pulled only when absent) |
+| `LBT_SCHEDULED_CHECKS` | unset | Set `1` to run scenario 135 (waits ~15 min for the scheduler's first tick); skipped by default |
 
 Local sources are snapshotted **including uncommitted and untracked
 (non-ignored) files**:
