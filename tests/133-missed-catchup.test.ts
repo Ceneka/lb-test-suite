@@ -55,6 +55,9 @@ async function login(service: typeof REL.catchupOn | typeof REL.catchupOff): Pro
   return client;
 }
 
+/** Taken right before both instances are started again. */
+let startedAt = 0;
+
 beforeAll(async () => {
   suffix = uniqueSuffix();
   // Both instances are reset/created before choosing the target minute so the
@@ -120,6 +123,7 @@ beforeAll(async () => {
   const restartAt = targetMs + MISSED_MARGIN_MS + 5_000;
   const waitMs = restartAt - Date.now();
   if (waitMs > 0) await sleep(waitMs);
+  startedAt = Date.now();
   const [newOn, newOff] = await Promise.all([login(REL.catchupOn), login(REL.catchupOff)]);
   on = newOn;
   off = newOff;
@@ -136,7 +140,6 @@ describe('133 startup catch-up', () => {
   test(
     'enabled instance runs the missed backup once; disabled instance does not run it',
     async () => {
-      const bootAt = Date.now();
       const onRows = await waitFor(
         async () => {
           const rows = await historyOf(on, onCfg.id);
@@ -152,8 +155,9 @@ describe('133 startup catch-up', () => {
       );
       expect(onRows.status).toBe('success');
       expect(onRows.startTime).toBeTruthy();
-      // The catch-up timer waits ~30 s after boot before queuing.
-      expect(Date.parse(onRows.startTime)).toBeGreaterThanOrEqual(bootAt + CATCH_UP_DELAY_MS - 2_000);
+      // The catch-up timer waits ~30 s after boot before queuing. The instance
+      // booted after `startedAt`; stored times are truncated to the second.
+      expect(Date.parse(onRows.startTime)).toBeGreaterThanOrEqual(startedAt + CATCH_UP_DELAY_MS - 1_000);
       expect(onRows.artifactPath ?? '').toBe(onCfg.destination);
 
       // Wait past the catch-up delay for the disabled instance and for any

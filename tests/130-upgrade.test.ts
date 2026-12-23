@@ -990,8 +990,8 @@ describe('130 upgrade from the published release', () => {
   test(
     'pre-migration snapshot is created once on a version change and not on a plain restart',
     async () => {
-      // This branch declares the same package version as v0.9.1, so force the
-      // snapshot path by marking the stored schemaAppVersion as older while the
+      // Exercise the snapshot path on this build too, whatever its version: force it
+      // by marking the stored schemaAppVersion as older while the
       // instance is stopped. This exercises the real startup code path.
       const before = await listSnapshots();
       await stopRelInstance(SERVICE);
@@ -1019,13 +1019,15 @@ describe('130 upgrade from the published release', () => {
           )
         ).stdout.trim()
       );
-      expect(snapConfigs).toBe(5);
+      expect(snapConfigs).toBe(captured.backups.length);
       const marker = await execInRel(
         SERVICE,
         `sqlite3 /app/data/data.db "SELECT value FROM settings WHERE key = 'schemaAppVersion';"`
       );
       expect(marker.stdout.trim()).toBe(newVersion);
-      expect((await current.get<unknown[]>('/api/backups')).data.length).toBe(5);
+      expect((await current.get<unknown[]>('/api/backups')).data.length).toBe(
+        captured.backups.length
+      );
       expect((await current.get<unknown[]>('/api/servers')).data.length).toBe(1);
       // The old run still restores after the forced snapshot/restart.
       await restorePlainTree(
@@ -1041,7 +1043,9 @@ describe('130 upgrade from the published release', () => {
       await current.login(LB_PASSWORD);
       const afterSecond = await listSnapshots();
       expect(afterSecond.map((s) => s.name)).toEqual(after.map((s) => s.name));
-      expect((await current.get<unknown[]>('/api/backups')).data.length).toBe(5);
+      expect((await current.get<unknown[]>('/api/backups')).data.length).toBe(
+        captured.backups.length
+      );
     },
     TEST_TIMEOUT_MS
   );
