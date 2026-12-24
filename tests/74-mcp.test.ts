@@ -87,9 +87,15 @@ describe('74 MCP', () => {
     expect(names).toContain('get_status');
     expect(names).toContain('validate_backup');
     expect(names).toContain('test_server');
-    expect(names).toContain('test_database');
+    expect(names).toContain('list_git_repos');
+    expect(names).toContain('list_ssh_keys');
+    expect(names).toContain('get_backup_schema');
 
     for (const mutating of [
+      // Takes caller-supplied hosts, so it was always refused for read_only.
+      'test_database',
+      'delete_ssh_key',
+      'create_s3_profile',
       'create_backup',
       'update_backup',
       'delete_backup',
@@ -120,6 +126,57 @@ describe('74 MCP', () => {
   test('remote_exec token sees exec_command', async () => {
     const names = toolNames(await toolsList(remoteToken.token));
     expect(names).toContain('exec_command');
+  });
+
+  test('update_backup only changes the fields it is given', async () => {
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const response = await mcpRequest<ToolCallResult>(lb.baseUrl, plainToken.token, {
+        jsonrpc: '2.0',
+        id: 20,
+        method: 'tools/call',
+        params: { name, arguments: args },
+      });
+      const text = response.json?.result?.content?.[0]?.text ?? '';
+      expect(response.json?.result?.isError, text).toBeFalsy();
+      return JSON.parse(text);
+    };
+    const { created } = await call('create_backup', {
+      config: {
+        name: `mcp-merge-${suffix}`,
+        sourceKind: 'local',
+        sourceType: 'path',
+        sourcePath: `/backups/mcp-merge-src-${suffix}`,
+        destinationKind: 'local',
+        destinationPath: `/backups/mcp-merge-dst-${suffix}`,
+        schedule: '0 3 * * *',
+        enabled: false,
+        enableVersioning: true,
+        versionsToKeep: 9,
+      },
+    });
+    try {
+      const { updated } = await call('update_backup', {
+        id: created.id,
+        config: { name: `mcp-merged-${suffix}` },
+      });
+      expect(updated.name).toBe(`mcp-merged-${suffix}`);
+      expect(updated.enabled).toBe(false);
+      expect(updated.enableVersioning).toBe(true);
+      expect(updated.versionsToKeep).toBe(9);
+      expect(updated.schedule).toBe('0 3 * * *');
+    } finally {
+      await call('delete_backup', { id: created.id, confirm: true });
+    }
+  });
+
+  test('openapi.json needs credentials and is readable by read_only', async () => {
+    const url = `${lb.baseUrl}/api/openapi.json`;
+    expect((await fetch(url)).status).toBe(401);
+    const response = await fetch(url, {
+      headers: { Authorization: `Bearer ${readOnlyToken.token}` },
+    });
+    expect(response.status).toBe(200);
+    expect((await response.json()).paths['/api/backups/{id}'].put).toBeDefined();
   });
 
   test('read_only tools/call list_backups works', async () => {
