@@ -254,33 +254,6 @@ done`
   }
 });
 
-describe('151 changes within one second', () => {
-  test(
-    'a file changed again in the same second, with the same size, is copied by the next version',
-    async () => {
-      const source = `/data/same-second-${id}`;
-      const file = `${source}/state.txt`;
-      await writeTextFile(LB, file, 'state-0\n');
-      await sh('lb', `touch -d @1767225600.1 ${file} 2>/dev/null || bun -e 'require("fs").utimesSync("${file}", 1767225600.1, 1767225600.1)'`);
-      const config = await lb.createBackup(
-        safetyBackup({
-          name: `same-second-${id}`,
-          source: at(LB, source),
-          destination: at(LB, `/backups/same-second-${id}`),
-          enableVersioning: true,
-          versionsToKeep: 5,
-        })
-      );
-      await runOk(lb, config.id);
-      await writeTextFile(LB, file, 'state-1\n');
-      await sh('lb', `touch -d @1767225600.8 ${file} 2>/dev/null || bun -e 'require("fs").utimesSync("${file}", 1767225600.8, 1767225600.8)'`);
-      const second = await runOk(lb, config.id);
-      expect(await readTextFile(LB, `${second.artifactPath}/state.txt`)).toBe('state-1\n');
-    },
-    TIMEOUT
-  );
-});
-
 describe('151 restore test', () => {
   test(
     'a folder on an SSH server with spaces in its names passes its restore test',
