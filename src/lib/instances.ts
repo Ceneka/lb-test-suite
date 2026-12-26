@@ -1,5 +1,5 @@
 /**
- * Private LazyBackup instances for the reliability scenarios (130–137).
+ * Private LazyBackup instances for the reliability scenarios (130–137, 152, 155).
  *
  * These scenarios stop, kill, upgrade and reconfigure a LazyBackup instance, so
  * they never touch the shared `lb` service. Each test file owns one of the
@@ -35,6 +35,7 @@ export const REL = {
   cuts: 'lb-rel-cuts',
   sched: 'lb-rel-sched',
   retention: 'lb-rel-retention',
+  safety: 'lb-rel-safety',
 } as const;
 
 export type RelService = (typeof REL)[keyof typeof REL];
@@ -48,6 +49,7 @@ const VOLUME_KEYS: Record<RelService, string> = {
   'lb-rel-cuts': 'rel-cuts',
   'lb-rel-sched': 'rel-sched',
   'lb-rel-retention': 'rel-retention',
+  'lb-rel-safety': 'rel-safety',
 };
 
 const VOLUME_PARTS = ['data', 'backups', 'src'] as const;

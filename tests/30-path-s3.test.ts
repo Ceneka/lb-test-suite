@@ -8,7 +8,7 @@
  *
  * - local→S3: create a dataset in `lb`, backup, compare the bucket objects
  *   (sha256/size) with the source's regular files, then restore the run back
- *   onto local disk and compare the restored contents. Modes are reset to 0600
+ *   onto local disk and compare the restored contents. New files get mode 0644
  *   on download (lib/s3/index.ts downloadFile), which the test asserts.
  * - S3→local: seed a prefix in `lbt-src`, backup to a local directory, compare
  *   contents; then restore (for an S3 source the restore target is a *prefix*)
@@ -156,13 +156,12 @@ describe('30 path local <-> s3', () => {
 
       const after = await manifest(SERVICES.lb, restored);
       compareS3FileContents(before, after, `restored ${restored} vs source ${source}`);
-      // S3 does not store modes: every downloaded file lands 0600 and rsync
-      // preserves that download mode. These are the exact current semantics.
+      // S3 does not store modes: new files get the default mode of the target.
       expect(after.filter((entry) => entry.type === 'file').map((entry) => entry.mode)).toEqual(
-        after.filter((entry) => entry.type === 'file').map(() => '600')
+        after.filter((entry) => entry.type === 'file').map(() => '644')
       );
-      expect(requireEntry(after, 'run.sh').mode).toBe('600');
-      expect(requireEntry(after, 'secret.txt').mode).toBe('600');
+      expect(requireEntry(after, 'run.sh').mode).toBe('644');
+      expect(requireEntry(after, 'secret.txt').mode).toBe('644');
       // ... and symlinks/empty dirs never existed in the bucket.
       expect(await pathExists(SERVICES.lb, `${restored}/link-to-deep`)).toBe(false);
       expect(await pathExists(SERVICES.lb, `${restored}/empty-dir`)).toBe(false);
