@@ -1,5 +1,5 @@
 /**
- * 130 — upgrade from the last published image (`v0.9.1` by default) to the
+ * 130 — upgrade from the last published image (`v0.10.0` by default) to the
  * image under test on the SAME data volume.
  *
  * Before the upgrade (running the old image):
@@ -16,13 +16,12 @@
  *     `restoreTestImage:null`);
  *   - the pre-migration snapshot contract (`data.db.pre-<version>-*.db`,
  *     0600) holds: created when the app version differs, and also exercised
- *     against this tree by rolling `schemaAppVersion` back once (this branch's
- *     package.json still says 0.9.1, the same version as v0.9.1 — see the
+ *     against this tree by rolling `schemaAppVersion` back once (see the
  *     dedicated test at the end);
  *   - old runs restore byte-for-byte (path trees, dedup, encrypted S3,
  *     PostgreSQL checksum, Git refs + fsck), and the file browser opens an old
  *     run and downloads a file;
- *   - every config runs a new backup, the v2 dedup catalog resets exactly once
+ *   - every config runs a new backup, a v2 dedup catalog (v0.9.x) resets exactly once
  *     (full fetch) and is incremental on the next run, old and new runs
  *     restore, deep verify reports `ok` and restore tests report `ok`;
  *   - a second restart does not create another snapshot.
@@ -77,7 +76,7 @@ import { artifactPathOf, RUN_TIMEOUT_MS } from '../src/lib/server-paths';
 
 const SERVICE = REL.upgrade;
 const BASELINE_IMAGE =
-  process.env.LBT_UPGRADE_FROM_IMAGE?.trim() || 'ghcr.io/ceneka/lazybackup:v0.9.1';
+  process.env.LBT_UPGRADE_FROM_IMAGE?.trim() || 'ghcr.io/ceneka/lazybackup:v0.10.0';
 const NEW_IMAGE = 'lbt-lazybackup:dev';
 const TEST_TIMEOUT_MS = 300_000;
 
@@ -86,6 +85,9 @@ type ManifestTree = Awaited<ReturnType<typeof manifest>>;
 
 let baseline: LbClient;
 let current: LbClient;
+// v0.9.x keeps the v2 dedup catalog (`.json.gz`); v0.10.0 and later write v3.
+const BASELINE_CATALOG_V2 = /:v0\.9\.\d+$/.test(BASELINE_IMAGE);
+const BASELINE_CATALOG_EXT = BASELINE_CATALOG_V2 ? 'json.gz' : 'ndjson.gz';
 let baselineVersion = '';
 let newVersion = '';
 let suffix = '';
@@ -434,7 +436,9 @@ beforeAll(async () => {
   await baseline.bootstrap();
   oldSessionCookie = await loginCookie(baseline.baseUrl, LB_PASSWORD);
   baselineVersion = await readAppVersion();
-  expect(baselineVersion).toBe('0.9.1');
+  // A `vX.Y.Z` tag must run that version; other tags (`latest`) only need one.
+  const taggedVersion = BASELINE_IMAGE.match(/:v(\d+\.\d+\.\d+)$/)?.[1];
+  expect(baselineVersion).toBe(taggedVersion ?? expect.stringMatching(/^\d+\.\d+\.\d+/));
 
   await waitForWebhookReceiver();
   webhookPath = `/rel-upgrade-${suffix}`;
@@ -547,11 +551,11 @@ beforeAll(async () => {
   const dedupRun2 = await runOk(baseline, dedup.configId);
   dedup.run2 = dedupRun2.id;
   expect(artifactPathOf(dedupRun2)).not.toBe(artifactPathOf(dedupRun1));
-  const legacyCatalog = await execInRel(
+  const baselineCatalog = await execInRel(
     SERVICE,
-    `test -f ${shQuote(`/app/data/cache/dedup-catalog/${dedup.configId}.json.gz`)} && echo legacy`
+    `test -f ${shQuote(`/app/data/cache/dedup-catalog/${dedup.configId}.${BASELINE_CATALOG_EXT}`)} && echo present`
   );
-  expect(legacyCatalog.stdout.trim()).toBe('legacy');
+  expect(baselineCatalog.stdout.trim()).toBe('present');
 
   const encRoot = `/data/rel-upg-enc-${suffix}`;
   const encPrefix = `rel-upg-enc-${suffix}`;
@@ -869,7 +873,7 @@ describe('130 upgrade from the published release', () => {
   );
 
   test(
-    'new runs work; v2 catalog resets once; old/new restore; deep verify and restore tests ok',
+    'new runs work; dedup catalog carries over (v2 resets once); old/new restore; deep verify and restore tests ok',
     async () => {
       const id = suffix;
 
@@ -880,21 +884,26 @@ describe('130 upgrade from the published release', () => {
       await restorePlainTree(plainNew.id, `/data/rel-upg-restore-plain-v3-${id}`, plain.manifestV3, 'new plain v3');
       await restorePlainTree(plain.run1, `/data/rel-upg-restore-plain-v1b-${id}`, plain.manifestV1, 'old plain v1 after new');
 
-      // ---- dedup path: v2 catalog reset once, then incremental again --------
+      // ---- dedup path: a v2 catalog resets once, then incremental again --------
       const oldManifest = await readChunkManifest(
         SERVICE,
         String((await current.getHistory(dedup.run2)).artifactPath)
       );
-      const legacyBefore = await execInRel(
+      const catalogBefore = await execInRel(
         SERVICE,
-        `test -f ${shQuote(`/app/data/cache/dedup-catalog/${dedup.configId}.json.gz`)} && echo legacy`
+        `test -f ${shQuote(`/app/data/cache/dedup-catalog/${dedup.configId}.${BASELINE_CATALOG_EXT}`)} && echo present`
       );
-      expect(legacyBefore.stdout.trim()).toBe('legacy');
+      expect(catalogBefore.stdout.trim()).toBe('present');
       await setSource(dedup.source, 'v3');
       dedup.manifestV3 = await manifest(SERVICE, dedup.source);
       const runA = await runOk(current, dedup.configId);
       const logA = runA.logOutput ?? '';
-      expect(logA).toContain('catalog reset (older catalog format (v2)); fetching all files');
+      if (BASELINE_CATALOG_V2) {
+        expect(logA).toContain('catalog reset (older catalog format (v2)); fetching all files');
+      } else {
+        // Same format: the upgrade must not cost a full read.
+        expect(logA).not.toContain('catalog reset');
+      }
       expect(logA).toContain('Deduplicated storage:');
       const catalogAfterA = await execInRel(
         SERVICE,
