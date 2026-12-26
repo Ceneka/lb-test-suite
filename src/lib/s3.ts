@@ -95,9 +95,12 @@ done`;
   return parseManifest(result.stdout.slice(markerAt + MANIFEST_MARKER.length));
 }
 
-/** File-only view of an S3 prefix, the shape LazyBackup can preserve on S3. */
+/** List of the files one run stored, written by LazyBackup under a plain S3 folder. */
+export const S3_TREE_LIST = '.lazybackup-tree-v1';
+
+/** File-only view of an S3 prefix, the shape LazyBackup can preserve on S3 (without its file list). */
 export function s3Files(entries: ManifestEntry[]): ManifestEntry[] {
-  return entries.filter((entry) => entry.type === 'file');
+  return entries.filter((entry) => entry.type === 'file' && entry.path !== S3_TREE_LIST);
 }
 
 /**

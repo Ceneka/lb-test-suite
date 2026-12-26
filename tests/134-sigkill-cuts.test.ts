@@ -514,6 +514,9 @@ touch -d @1600000600 ${shQuote(`${restoreCfg.source}/notes.txt`)} ${shQuote(`${r
         `for d in /tmp/lazybackup-*; do [ -e "$d" ] && find "$d" -maxdepth 1 -exec touch -d @${oldEpoch} {} +; done 2>/dev/null || true
 find /backups -name '.*.partial' -type f -exec touch -d @${oldEpoch} {} + 2>/dev/null || true`
       );
+      // The sweep spares whatever was touched since the process started.
+      await stopRelInstance(SERVICE);
+      await loginFresh();
       const maintenance = await lb.post<Record<string, unknown>>('/api/settings/maintenance', {});
       expect(maintenance.status).toBe(200);
       const leftoversAfter = await execInRel(

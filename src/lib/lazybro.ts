@@ -213,6 +213,39 @@ export async function lazyBroConfig(service: string = SERVICES.lazybro): Promise
   return parsed;
 }
 
+/** Disconnect like the UI's button: tells the host, then deletes everything stored for it. */
+export async function unpairLazyBro(service: string = SERVICES.lazybro): Promise<void> {
+  await lazyBroRequest('POST', '/api/unpair', { confirm: true }, service);
+}
+
+export type LazyBroJob = {
+  jobId: string;
+  state: 'queued' | 'running' | 'done' | 'failed';
+  error: string | null;
+  code: string | null;
+  warnings: string[];
+};
+
+/** Start one of LazyBro's own backup/restore jobs (`/api/own/…`) and wait for it. */
+export async function lazyBroOwnJob(apiPath: string, body: unknown): Promise<LazyBroJob> {
+  const { jobId } = await lazyBroRequest<{ jobId: string }>('POST', apiPath, body);
+  const deadline = Date.now() + 90_000;
+  while (Date.now() < deadline) {
+    const job = await lazyBroRequest<LazyBroJob>('GET', `/api/own/jobs/${jobId}`);
+    if (job.state === 'done' || job.state === 'failed') return job;
+    await sleep(250);
+  }
+  throw new Error(`LazyBro job ${jobId} did not finish\n${await serviceLogs(SERVICES.lazybro, 80)}`);
+}
+
+export async function lazyBroOwnGet<T>(apiPath: string): Promise<T> {
+  return lazyBroRequest<T>('GET', apiPath);
+}
+
+export async function lazyBroOwnPost<T>(apiPath: string, body: unknown): Promise<T> {
+  return lazyBroRequest<T>('POST', apiPath, body);
+}
+
 /** Trigger a sync pass and wait for it to finish (single-flight on the LazyBro side). */
 export async function lazyBroSync(service: string = SERVICES.lazybro): Promise<LazyBroSyncResponse> {
   return lazyBroRequest<LazyBroSyncResponse>('POST', '/api/sync', undefined, service);

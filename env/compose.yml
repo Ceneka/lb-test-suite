@@ -236,6 +236,16 @@ services:
       - rel-retention-data:/app/data
       - rel-retention-backups:/backups
       - rel-retention-src:/data
+  lb-rel-safety:
+    <<: *lb-service
+    profiles: ["reliability"]
+    networks:
+      - default
+      - frontend
+    volumes:
+      - rel-safety-data:/app/data
+      - rel-safety-backups:/backups
+      - rel-safety-src:/data
 
   # ---- Real LazyBro client ---------------------------------------------------
   # Outbound-only agent from LazyBro's `bro/` source, built by scripts/build.sh
@@ -604,3 +614,6 @@ volumes:
   rel-retention-data:
   rel-retention-backups:
   rel-retention-src:
+  rel-safety-data:
+  rel-safety-backups:
+  rel-safety-src:

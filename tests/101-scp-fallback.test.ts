@@ -1,15 +1,13 @@
 /**
- * Path server→local through the SCP fallback (source host without rsync).
+ * Path server→local from a source host without rsync.
  *
  * `ssh-norsync` is the sshd image with rsync removed, like many small VPS and
- * web hosts. LazyBackup then lists the source with `cd <path> && find . -type f`
- * and copies each regular file with scp. Covers (GitHub discussion #100):
+ * web hosts. LazyBackup then copies the tree as one tar stream over SSH.
+ * Covers (GitHub discussion #100):
  *   - the happy path: every regular file arrives byte for byte;
  *   - a path the SSH user cannot enter: validation says "Not readable by SSH
- *     user …" and the run fails with the remote `cd` error, never the old
- *     misleading "No files to copy, skipping backup";
- *   - a folder with no regular files: the failure explains what the fallback
- *     skips and suggests installing rsync.
+ *     user …" and the run fails with the remote error;
+ *   - a folder with no regular files keeps its links and empty folders.
  */
 import { beforeAll, describe, expect, test } from 'bun:test';
 import { SERVICES, SSH, execInService, shQuote, testSshPrivateKey } from '../src/lib/env';
@@ -63,7 +61,7 @@ async function createNoRsyncServer(username: string, label: string) {
   });
   const tested = await lb.testServer(server.id);
   expect(tested.success, tested.message ?? '').toBe(true);
-  // The whole point of this host: no rsync, so backups use scp.
+  // The whole point of this host: no rsync, so backups use a tar stream over SSH.
   expect(tested.rsyncAvailable).toBe(false);
   expect(tested.scpAvailable).toBe(true);
   return { serverId: server.id, serverName };
@@ -78,7 +76,7 @@ function sourcePathCheck(result: ValidateResult) {
   return result.checks.find((check) => check.id === 'source-remote-path');
 }
 
-/** The SCP fallback copies regular files only (content, not modes/symlinks). */
+/** Regular files with their content. */
 function regularFiles(entries: ManifestEntry[]) {
   return entries
     .filter((entry) => entry.type === 'file')
@@ -93,7 +91,7 @@ beforeAll(async () => {
   keyId = key.id;
 });
 
-describe('101 SCP fallback (source without rsync)', () => {
+describe('101 source without rsync', () => {
   test(
     'pulls every regular file byte-for-byte when rsync is missing on the source',
     async () => {
@@ -124,8 +122,9 @@ describe('101 SCP fallback (source without rsync)', () => {
 
       const run = await runToFinished(config.id);
       expect(run.status, `${run.errorMessage ?? ''}\n${run.logOutput ?? ''}`).toBe('success');
-      expect(run.logOutput ?? '').toContain('SCP Backup Summary');
-      expect(Number(run.fileCount ?? 0)).toBe(before.length);
+      expect(run.logOutput ?? '').toContain('SSH stream (no rsync on the server)');
+      // Counted like rsync does: folders and links too.
+      expect(Number(run.fileCount ?? 0)).toBeGreaterThanOrEqual(before.length);
 
       const pulled = regularFiles(await treeManifest(SERVICES.lb, destinationPath));
       expect(pulled).toEqual(before);
@@ -167,10 +166,7 @@ describe('101 SCP fallback (source without rsync)', () => {
       const run = await runToFinished(config.id);
       expect(run.status).toBe('failed');
       const message = `${run.errorMessage ?? ''}\n${run.logOutput ?? ''}`;
-      expect(message).toContain(
-        `Cannot list source path ${sourcePath} on `
-      );
-      expect(message).toContain(`(SSH user ${SSH.passwordUser.username})`);
+      expect(message).toContain(`Cannot read ${sourcePath} with tar`);
       expect(message).toContain('Permission denied');
       expect(message).not.toContain('No files to copy');
     },
@@ -178,13 +174,13 @@ describe('101 SCP fallback (source without rsync)', () => {
   );
 
   test(
-    'a folder without regular files explains what the SCP fallback skips',
+    'a folder without regular files keeps its links and empty folders',
     async () => {
       const id = uniqueSuffix();
       const sourcePath = `/data/scp-links-${id}`;
       await execInService(
         SERVICES.sshNoRsync,
-        `set -eu; mkdir -p ${shQuote(`${sourcePath}/empty`)}; ln -s /etc/hostname ${shQuote(`${sourcePath}/link`)}`
+        `set -eu; mkdir -p ${shQuote(`${sourcePath}/empty`)}; ln -s empty ${shQuote(`${sourcePath}/link`)}`
       );
 
       const { serverId } = await createNoRsyncServer(SSH.root.username, 'links');
@@ -200,12 +196,10 @@ describe('101 SCP fallback (source without rsync)', () => {
       );
 
       const run = await runToFinished(config.id);
-      expect(run.status).toBe('failed');
-      const message = `${run.errorMessage ?? ''}\n${run.logOutput ?? ''}`;
-      expect(message).toContain(`No regular files found in ${sourcePath} on `);
-      expect(message).toContain('no symlinks or empty folders');
-      expect(message).toContain('install rsync on the source server');
-      expect(message).not.toContain('No files to copy');
+      expect(run.status, `${run.errorMessage ?? ''}\n${run.logOutput ?? ''}`).toBe('success');
+      expect(await treeManifest(SERVICES.lb, `/backups/scp-links-${id}`)).toEqual(
+        await treeManifest(SERVICES.sshNoRsync, sourcePath)
+      );
     },
     TEST_TIMEOUT_MS
   );
