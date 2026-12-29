@@ -32,6 +32,10 @@ on:
       test_filter:
         description: Run only these scenarios, in one shard (e.g. ./tests/30-path-s3.test.ts)
         default: ''
+      scheduled_checks:
+        description: Also run the scenarios that wait for real timers (about 16 min, own shard)
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       lazybackup_repo:
@@ -46,6 +50,10 @@ on:
       test_filter:
         type: string
         default: ''
+      scheduled_checks:
+        description: Also run the scenarios that wait for real timers (own shard)
+        type: boolean
+        default: false
       suite_ref:
         description: lb-test-suite ref to run
         type: string
@@ -70,6 +78,7 @@ env:
   # When called from another repo, github.ref belongs to the caller.
   SUITE_REF: ${{ inputs.suite_ref || github.ref }}
   LBT_PROJECT: lbt
+  SHARDS: 6
 
 jobs:
   build:
@@ -102,13 +111,15 @@ jobs:
         id: plan
         run: |
           if [ -n "$TEST_FILTER" ]; then
-            echo 'shards=[1]' >> "$GITHUB_OUTPUT"
+            echo 'shards=["1"]' >> "$GITHUB_OUTPUT"
           else
-            echo "shards=[$(seq -s, "$SHARDS")]" >> "$GITHUB_OUTPUT"
+            list="$(seq -f '"%g"' -s, "$SHARDS")"
+            if [ "$SCHEDULED" = true ]; then list="$list,\"scheduled\""; fi
+            echo "shards=[$list]" >> "$GITHUB_OUTPUT"
             bun scripts/shard.ts --plan "$SHARDS"
           fi
         env:
-          SHARDS: 6
+          SCHEDULED: ${{ inputs.scheduled_checks || github.event_name == 'schedule' }}
 
       - name: Snapshot LazyBackup source
         run: LB_SOURCE="$GITHUB_WORKSPACE/lazybackup-src" bin/lbt fetch
@@ -179,8 +190,10 @@ jobs:
           if [ -n "$TEST_FILTER" ]; then
             read -ra files <<<"$TEST_FILTER"
             bin/lbt test "${report[@]}" "${files[@]}"
+          elif [ "${{ matrix.shard }}" = scheduled ]; then
+            LBT_SCHEDULED_CHECKS=1 bin/lbt test "${report[@]}" ./tests/135-scheduled-checks.test.ts ./tests/152-retention-restart-safety.test.ts
           else
-            bin/lbt shard "${{ matrix.shard }}/${{ strategy.job-total }}" "${report[@]}"
+            bin/lbt shard "${{ matrix.shard }}/$SHARDS" "${report[@]}"
           fi
 
       - name: Collect environment logs

@@ -300,7 +300,7 @@ Paths are relative to the LazyBackup repo.
   rejects with the shared
   `Instance backups require an archive passphrase unless the destination is
   local and under BACKUP_STORAGE_PATH` message. Verified by
-  `tests/88-instance-passphrase.test.ts` (S3 and SSH destinations: 400 without
+  `tests/52-instance.test.ts` (S3 and SSH destinations: 400 without
   a passphrase, 201 with one; a local destination under `/backups` still needs
   none) and by the updated server case in `tests/52-instance.test.ts`.
 - **What happened:** a peer destination without a passphrase was rejected at

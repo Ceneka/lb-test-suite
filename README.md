@@ -1,6 +1,10 @@
 # lb-test-suite
 
-End-to-end tests for [LazyBackup](../lazybackup). The suite builds LazyBackup
+[![E2E](https://github.com/Ceneka/lb-test-suite/actions/workflows/e2e.yml/badge.svg?event=schedule)](https://github.com/Ceneka/lb-test-suite/actions/workflows/e2e.yml)
+
+End-to-end tests for [LazyBackup](https://github.com/Ceneka/lazybackup). They
+run every night against its `main` branch and on
+[every release](https://github.com/Ceneka/lazybackup/actions/workflows/e2e.yml). The suite builds LazyBackup
 from source (and its real LazyBro agent from `bro/`), starts a real Docker
 environment (two LazyBackup instances, a LazyBro client, headless Chromium,
 SSH servers, a nested Docker daemon, MinIO, PostgreSQL and MariaDB), and
@@ -58,6 +62,7 @@ Keep the environment after `all` fails with `LBT_KEEP=1 bin/lbt all`.
 | `bin/lbt up` | Generate `env/keys/id_ed25519` if missing, `compose up -d`, wait for every healthcheck and for the MinIO bucket init |
 | `bin/lbt down` | `compose down -v --remove-orphans` (named volumes included) |
 | `bin/lbt test [args]` | `bun test [args]` |
+| `bin/lbt shard I/N [args]` | run one of N balanced groups of scenario files |
 | `bin/lbt all [args]` | fetch → build → up → test → down (trap ensures down) |
 | `bin/lbt logs [svc...]` | `compose logs -f --tail=200` |
 | `bin/lbt ps` | `compose ps` |
@@ -66,7 +71,7 @@ Keep the environment after `all` fails with `LBT_KEEP=1 bin/lbt all`.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `LB_SOURCE` | `/home/cnk/L/lazybackup` | Local git checkout **or** a git URL |
+| `LB_SOURCE` | `../lazybackup` | Local git checkout **or** a git URL |
 | `LB_REF` | *(empty)* | Branch/tag/sha for URL sources (ignored for local paths) |
 | `LBT_IMAGE` | *(empty)* | Skip the LazyBackup build and use this image as-is (it must already contain the docker CLI and DB clients) |
 | `LBT_BASE_IMAGE` | *(empty)* | Skip the LazyBackup source build and layer the test tools onto a published image (e.g. `ghcr.io/ceneka/lazybackup:latest`) |
@@ -74,9 +79,10 @@ Keep the environment after `all` fails with `LBT_KEEP=1 bin/lbt all`.
 | `LBT_PLAYWRIGHT_IMAGE` | *(empty)* | Skip the Playwright runner build and use this image as-is (compose default is `lbt-playwright:dev`) |
 | `LBT_PROJECT` | `lbt` | Compose project name; gives each environment its own containers, network and volumes |
 | `LBT_PASSWORD` | `lbt-test-password-123` | App password the tests set/log in with |
+| `LBT_SHARDS` | `1` | `bin/lbt all` splits the scenarios over this many environments at once (plan ~4 GB of RAM and 2 CPUs for each) |
 | `LBT_KEEP` | `0` | `1` keeps the environment after `bin/lbt all` |
 | `LBT_UPGRADE_FROM_IMAGE` | `ghcr.io/ceneka/lazybackup:v0.10.0` | Baseline image for scenario 130 (pulled only when absent) |
-| `LBT_SCHEDULED_CHECKS` | unset | Set `1` to run scenario 135 (waits ~15 min for the scheduler's first tick); skipped by default |
+| `LBT_SCHEDULED_CHECKS` | unset | Set `1` to run what waits for real timers: scenario 135 (~15 min, the scheduler's first tick) and the alert resend in 152 (~5 min) |
 
 Local sources are snapshotted **including uncommitted and untracked
 (non-ignored) files**:
@@ -88,6 +94,15 @@ git -C "$LB_SOURCE" ls-files -co --exclude-standard -z
 
 `.work/lazybackup.rev` records the commit and `dirty=true|false`, so a failing
 run can be tied to an exact tree.
+
+### Shards
+
+`LBT_SHARDS=2 bin/lbt all` builds once and runs two groups of files at the same
+time, each in its own environment (`lbt-1`, `lbt-2`; logs and JUnit reports in
+`.work/shards/`). `scripts/shard.ts` balances the groups with the seconds per
+file in `tests/timings.json`. A new file needs no entry; refresh the numbers
+after a big change with
+`bun scripts/shard.ts --record <junit reports>`.
 
 ### Parallel environments
 
@@ -238,25 +253,25 @@ save a screenshot under `.work/artifacts/`.
 
 | Files | Group | Covers |
 |---|---|---|
-| `00`, `10` | core | smoke (auth, SSH, S3), local→local path, versioned restore of an old run |
-| `11`–`17` | local semantics | version retention, `--link-dest` hard links, age-based file retention, restore of old versions / onto the original path, API guards (409/400, forbidden restore targets, PUT merge), pre-backup commands (ok + abort) |
+| `00`, `10` | core | setup and login, local→local path, restore needs `confirm` |
+| `11`–`17` | local semantics | version retention, `--link-dest` hard links, age-based file retention, restore of old versions / onto the original path, API guards (409/400, forbidden restore targets, destination aliases), pre-backup commands (ok + abort) |
 | `20`–`26` | server paths | server→local, local→server (+ restore pulled from the SSH destination), server→server direct (ephemeral key cleaned up) and relay, excludes, `deleteExtraneous`, restore retarget to another host, password-only servers |
 | `30`–`36` | S3 | local↔S3, server↔S3, S3→S3, encrypted archive to S3, unchanged-upload skip, versioning + retention on S3, S3 outage and recovery |
 | `40`–`45` | Docker + databases | volumes on a server and on this host (new volume + in place), missing volume must fail without being created, Postgres / MariaDB / MySQL native dumps, `docker exec` dumps + db-hints, SQLite, `database/test` |
 | `50`–`54` | git / crypto / instance | git mirror refs, encryption + key rotation + recovery recipient (decrypted outside LB), instance meta-backup unpacked by hand, disaster recovery from S3 with an exported vault; `54`: the same Git mirror with `enableDedup` (mirror listing streamed as `tar-member-fastcdc-v1` members, incremental second run, both runs restore with every ref + `git fsck`) |
 | `60`–`64` | Bro Space | pairing, mailbox staging → ACK, ciphertext on the friend, recall restore (202 → 200), supersede/versioning + remote pruning, unchanged skip, owner controls, instance archive to a peer, recovery kit |
 | `70`–`74` | auth / notify | session, CSRF, 415, logout; API tokens (`read_only`, `remote_exec`, `authorize_keys`); failure webhook + success ping (receiver service `webhook`); authorize-key with a real SSH login; MCP `tools/list` per permission |
-| `80`–`90` | v0.8 features | archive integrity checks (streaming self-test, S3 checksum + size, remote sha256), Prometheus `/api/metrics` with a `read_only` token, per-backup bandwidth limit, smart (GFS) version retention, linked copies (trigger, restore, API rules), cancel + run time limit, restore records, superseded artifacts, instance passphrase at save time, Postgres in-place restore, ops surface (settings validation, status queue/disk, maintenance pass) |
-| `91`–`93` | v0.8 lifecycle / preview / update | post-backup and on-failure commands (documented `LB_*` environment, failing hook keeps the run successful, cancel skips on-failure, `remote_exec` required to set them), retention preview (count/GFS/off overrides, invalid 400, read-only GET, S3 listing, a run matching the predicted deletion set), update-check surface with `DISABLE_UPDATE_CHECK` (version/status/metrics, session-only) |
-| `94`–`97` | deduplicated storage | local path versioned (`enableDedup`) with `.lazybackup-chunks/{packs,index}`, chunk reuse across runs, both versions restore and download is a valid `.tar.gz`; deduplicated PostgreSQL dump with shared chunks and older-version restore; version retention (keep 2) + chunk GC (files backdated past the 1 h grace) pruning manifests/dead packs while kept versions restore; encrypted SSH and S3 destinations (age packs/indexes, out-of-band decrypted S3 download); Bro Space mailbox delivery progress, ciphertext on the peer, 3 incremental objects on a second run, whole-pack recall restore (202 `X of Y packs` → 200); guards (`lazybackup_instance` 400, non-normalized server/S3 paths 400, PUT dedup forces `deleteExtraneous` false) |
+| `80`–`90` | v0.8 features | archive integrity checks (streaming self-test, S3 checksum + size, remote sha256), Prometheus `/api/metrics` with a `read_only` token, per-backup bandwidth limit, smart (GFS) version retention, linked copies (trigger, restore), cancel + run time limit, restore records, superseded artifacts, Postgres in-place restore, ops surface (status queue/disk, maintenance pass) |
+| `91`–`93` | v0.8 lifecycle / preview / update | post-backup and on-failure commands (documented `LB_*` environment, failing hook keeps the run successful, cancel skips on-failure), retention preview (count/GFS/off overrides, invalid 400, read-only GET, S3 listing, a run matching the predicted deletion set), update-check surface with `DISABLE_UPDATE_CHECK` (version/status/metrics, session-only) |
+| `94`–`96` | deduplicated storage | local path versioned (`enableDedup`) with `.lazybackup-chunks/{packs,index}`, chunk reuse across runs, both versions restore and download is a valid `.tar.gz`; deduplicated PostgreSQL dump with shared chunks and older-version restore; version retention (keep 2) + chunk GC (files backdated past the 1 h grace) pruning manifests/dead packs while kept versions restore; encrypted SSH and S3 destinations (age packs/indexes, out-of-band decrypted S3 download); Bro Space mailbox delivery progress, ciphertext on the peer, 3 incremental objects on a second run, whole-pack recall restore (202 `X of Y packs` → 200) |
 | `98` | LazyBro client | real LazyBro from `bro/` paired to lb; plain versioned mailbox backup stays `waiting` while LazyBro is stopped → sync → `stored`, age ciphertext on LazyBro, recall restore (202 → 200) byte for byte; dedup to LazyBro: waiting progress, 3 incremental objects on a small change, version retention (keep 2) prunes the oldest manifest on LazyBro after sync while kept runs' packs stay, both kept versions restore after whole-pack recalls (202 `X of Y packs` → 200) |
 | `99` | dedup UI (real browser) | headless Chromium via the Playwright service: `/backups/new` dedup checkbox + hint, local/SSH mirror hint, checking dedup hides and forces off `#deleteExtraneous`, instance source disables dedup with the "Not available…" text; edit form saves dedup on a path backup (`enableDedup: true`, `deleteExtraneous: false`); backup detail shows `Storage: Deduplicated (chunks)`; history detail of a waiting dedup Bro run shows `N of M files delivered` (M ≥ 3) then `Stored on <friend>'s LazyBro.` after LazyBro syncs and the page reloads |
 | `102`–`111` | deduplicated streaming | incremental path dedup from local/GNU and BusyBox-find servers (full-tar stream fallback, `Full source tar:` line, byte-exact restore); incremental S3 prefix source (no temp dirs, catalog reuse, S3 restore); deduplicated path/Git/single-file restores onto SSH hosts (stream: tar over SSH, sibling temp dir + rename, merge in place, host without rsync); S3/SSH pack-index cache (`Index cache:` lines, cached restore planning, cache removed with the config); dedup-aware disk preflight (fake 1 PiB history) and its abort rule (`Not enough disk space to start this run:` before pre-backup commands for a staged S3 archive, a local archive destination and an archive linked copy; the same config with dedup streams and runs); BusyBox-tar full-tar fallback with a hard link and a non-UTF-8 name, single-file source; deduplicated Docker volume (local + `ssh-docker`), SQLite (local + `ssh-a`), MariaDB/MySQL and PostgreSQL restores byte/row-exact; downloads of deduplicated volume/SQLite/encrypted (`.age`, decrypted out of band) backups matching manifest `contentSha256`/`rawSize`; linked copies of a dedup parent (dedup copy streamed, plain copy staged) restoring byte-exact; chunk GC manifest cache on versioned S3/SSH destinations (`manifests read: 1 downloaded …, N from cache`, retention prunes the deleted version's entry, a corrupted entry is re-read, byte-exact restore). Every landing/restore/download/copy asserts the exact `Deduplicated …: streaming|staging …` line for the running image (`src/lib/dedup-modes.ts`: `auto` vs `DEDUP_ARCHIVE_STAGING=stream`) |
-| `112`–`116` | dedup verify / repair | local, age-encrypted S3 and SSH destinations: quick check blind to a same-size pack byte flip, deep check detects corrupt/deleted packs and truncated `.idx.age` (`problems`, affected `artifactDamage` rows only), one `backup.verify_failed` webhook, damaged restore fails cleanly without a target, repair retires packs/indexes and salvages chunks, a new backup re-uploads, healed runs restore byte-for-byte, a run whose data is gone stays `Damaged`; `read_only` quick verify 200/deep+repair 403, repair 400 without confirm / 409 without damage or during a backup; real-browser Verify dialog problems + Repair confirmation + History `Damaged` badge/alert |
+| `112`–`116` | dedup verify / repair | local, age-encrypted S3 and SSH destinations: quick check blind to a same-size pack byte flip, deep check detects corrupt/deleted packs and truncated `.idx.age` (`problems`, affected `artifactDamage` rows only), one `backup.verify_failed` webhook, damaged restore fails cleanly without a target, repair retires packs/indexes and salvages chunks, a new backup re-uploads, healed runs restore byte-for-byte, a run whose data is gone stays `Damaged`; `read_only` quick verify 200/deep+repair 403; real-browser Verify dialog problems + Repair confirmation + History `Damaged` badge/alert |
 | `117`–`121` | Bro Space verify / repair | deduplicated backups on a friend's disk: LB↔LB mailbox deep/quick checks stay `waiting` until the friend syncs, a same-size pack byte flip on `lb-peer` (`peer-pack-corrupt`, only affected runs marked) and deleted pack+index (quick check, re-uploaded index from the catalog, forgotten pack) are repaired and healed by a new backup with markers cleared and a byte-exact restore; direct transport (synchronous check without waiting, direct pack/index delete, direct restore); real LazyBro (deep stays `waiting` while stopped, cancel a waiting check drops pending work, corruption on its disk detected/repaired/healed, whole-pack recall restore); a `waiting` verification and its pending checks survive an `lb` container restart and finish OK when `lb-peer` syncs |
-| `122`–`129` | fidelity / selective restore / restore tests | `122`: MariaDB scheduled `EVENT` dumped+restored and one `GRANT EVENT` warning for a user without EVENT; `preserveMetadata` over SSH (hard links, user xattrs, real POSIX ACLs, sparse files, numeric uid/gid, validate capability probe, 400 with dedup/encryption); `restore.failed` webhook once with `restoreId`/`restoreTarget` while cancel and pre-job 400 stay silent. `123`: browse/list/search/download/selective restore for local tree, SSH tree, S3 tree (0644/0755), local dedup, S3 dedup+encrypted and encrypted archive (bytes/modes/owners, untouched neighbours, root/parent mode+mtime). `124`: selective Docker volume restore keeps an existing 999:999 0700 root, parents/neighbours and file permissions; Bro Space dedup listing/download/restore answer 202 `waiting` and succeed after the recall. `125`: traversal/absolute/symlink-escape rejection in local+SSH trees without leaking outside files; `read_only` 403 on listing/download. `126`: real-browser Browse files → folder → search → select → restore. `127`: restore tests `ok` for PostgreSQL, MariaDB, SQLite, Docker volume, path tree, dedup path and Git with sources intact, temp/container cleanup and the Prometheus success metric. `128`: corrupt artifact → `failed` + one `backup.restore_test_failed` per streak (ok resets, later failure alerts again); failed/cancelled DB restore tests clean up containers and temp entries, cancel stays silent. `129`: instance 400, `read_only` GET 200/POST 403, MCP `test_restore`, Bro peer and no-Docker `unavailable` without webhooks |
+| `122`–`129` | fidelity / selective restore / restore tests | `122`: MariaDB scheduled `EVENT` dumped+restored and one `GRANT EVENT` warning for a user without EVENT; `restore.failed` webhook once with `restoreId`/`restoreTarget` while a pre-job 400 stays silent. `123`: browse/list/search/download/selective restore for local tree, SSH tree, S3 tree (0644/0755), local dedup, S3 dedup+encrypted and encrypted archive (bytes/modes/owners, untouched neighbours, root/parent mode+mtime). `124`: selective Docker volume restore keeps an existing 999:999 0700 root, parents/neighbours and file permissions; Bro Space dedup listing/download/restore answer 202 `waiting` and succeed after the recall. `125`: traversal/absolute/symlink-escape rejection in local+SSH trees without leaking outside files; `read_only` 403 on listing/download. `126`: real-browser Browse files → folder → search → select → restore. `127`: restore tests `ok` for PostgreSQL, MariaDB, SQLite, Docker volume, path tree, dedup path and Git with sources intact, temp/container cleanup and the Prometheus success metric. `128`: corrupt artifact → `failed` + one `backup.restore_test_failed` per streak (ok resets, later failure alerts again); failed/cancelled DB restore tests clean up containers and temp entries, cancel stays silent. `129`: no Docker → `unavailable` without a webhook |
 | `130`–`136` | reliability (upgrade, scheduler, kills) | Private instances (`lb-rel-*` compose services behind the `reliability` profile, own data/backups/source volumes; `bin/lbt down` activates the profile to remove them). `130`: upgrade from the published image (`LBT_UPGRADE_FROM_IMAGE`, default `ghcr.io/ceneka/lazybackup:v0.9.1`) to the image under test on the same volume — password/session/token, field-by-field config GET comparison with defaults for new fields, pre-migration snapshot contract (version change, and a forced `schemaAppVersion` rollback), old/new restores (path, dedup, encrypted S3 dedup, PostgreSQL checksum, Git refs), dedup catalog v2 reset once then incremental, file browse of an old run, deep verify and restore tests `ok`, no snapshot on plain restart, database contents v0.9.1 left in a run log removed. `131`: real cron — `* * * * *` fires once per minute with deterministic jitter, destination edit and disable apply on the next tick, a daily HH:MM schedule in `Asia/Kolkata` fires at that local wall-clock minute. `132`: failed scheduled run stays `failed`/`retryState=scheduled` with ~5 min `retryAt` and no webhook, survives a restart (accelerated `retry_at` in stopped SQLite), succeeds after destination repair → `recovered`; second config exhausts its retry → one failure webhook (`retryAttempts=1`). `133`: startup catch-up enabled runs the missed minute once after ~30 s; disabled does not run it (two instances in parallel). `134`: SIGKILL (`docker kill`) mid deduplicated S3 backup (bandwidth-limited), mid non-dedup local SQLite backup (`.partial`), and mid streamed deduplicated restore (restore row failed, `restore.failed` once, next runs/restores, deep verify, stale temp/partial sweep, no stale lock; the interrupted restore's temp dir is gone after the restart). `135`: opt-in scheduler tick after ~15 min runs a deep verify and a restore test with `triggeredBy=schedule` on two configs (run with `LBT_SCHEDULED_CHECKS=1`; A13 records the same-config wait). `136`: a backup finishing while its own restore test runs skips retention (log line, both versions kept) and the next backup applies it (older versions pruned/flagged) |
-| `140`–`148` | DR / passkeys / ACL / MySQL 8 / UI / selective metadata | `140`: full recovery-kit DR drill on dedicated `lb-dr` + real `lazybro-dr` (encrypted path backup + passphrase-wrapped instance backup delivered to LazyBro; destroy `lb-dr` with its data volume; `/api/recovery` rejects invalid kit, imports the real kit, waits for inventory, fetches the archive, rejects a wrong passphrase without changes, stages the right one, restart applies it; old password, configs, age/SSH keys, history and friend are back; the pre-disaster encrypted backup restores byte-for-byte; non-fresh instances refuse the kit). `142`: manual DR from a History-downloaded instance archive (age CLI + tar unpack, replace a fresh instance's database, real app boots and restores an encrypted dedup S3 backup; also documents the SQLite `-wal`/`-shm` docs gap A11). `143`: Chromium virtual-authenticator passkeys on `lb-passkey` through a secure `http://localhost:3000` proxy (`AUTH_PUBLIC_URL` rpID/origin): register, logout + passkey login, passkey-only lock (password removed), passkey step-up to mint an API token, refusal to delete the last passkey without a password, delete after restoring one, anonymous API 401. `144`: real POSIX ACLs + xattrs survive `preserveMetadata` server→local→server and server→server direct (sshd images now ship `acl`/`attr`; hard links, owners and sparse files checked too). `145`: MySQL 8.0 native dump/restore with EVENT, routine, trigger and view; in-place restore and restore to another database; restore test `ok` (temporary `mysql:8.0` container, 2 tables/20 rows); corrupt dump → failed restore; MySQL 8 default `caching_sha2_password` user (B6). `146`: password-only server transfer refusal, `convert-to-key` clears the stored password, real SSH login with the new vault key and a working backup; wrong stored password fails cleanly keeping credentials and authorized_keys. `147`: real-browser first-run password setup, server form (+ Test connection), backup form, Run now with live log, History row, restore confirmation dialog, Restore test dialog showing passed, Settings save; no console/page errors or 5xx; mobile-width pass over all navbar pages with no horizontal overflow. `148`: direct server→server `preserveMetadata` plus a selective restore keep hard links, xattr, ACL and numeric owners |
+| `140`–`147` | DR / passkeys / ACL / MySQL 8 / UI / selective metadata | `140`: full recovery-kit DR drill on dedicated `lb-dr` + real `lazybro-dr` (encrypted path backup + passphrase-wrapped instance backup delivered to LazyBro; destroy `lb-dr` with its data volume; `/api/recovery` rejects invalid kit, imports the real kit, waits for inventory, fetches the archive, rejects a wrong passphrase without changes, stages the right one, restart applies it; old password, configs, age/SSH keys, history and friend are back; the pre-disaster encrypted backup restores byte-for-byte; non-fresh instances refuse the kit). `142`: manual DR from a History-downloaded instance archive (age CLI + tar unpack, replace a fresh instance's database, real app boots and restores an encrypted dedup S3 backup; also documents the SQLite `-wal`/`-shm` docs gap A11). `143`: Chromium virtual-authenticator passkeys on `lb-passkey` through a secure `http://localhost:3000` proxy (`AUTH_PUBLIC_URL` rpID/origin): register, logout + passkey login, passkey-only lock (password removed), passkey step-up to mint an API token, refusal to delete the last passkey without a password, delete after restoring one, anonymous API 401. `144`: real POSIX ACLs + xattrs survive `preserveMetadata` server→local→server and server→server direct (hard links, owners, sparse files and the Validate probe checked too), and a selective restore keeps them. `145`: MySQL 8.0 native dump/restore with EVENT, routine, trigger and view; in-place restore and restore to another database; restore test `ok` (temporary `mysql:8.0` container, 2 tables/20 rows); corrupt dump → failed restore; MySQL 8 default `caching_sha2_password` user (B6). `146`: password-only server transfer refusal, `convert-to-key` clears the stored password, real SSH login with the new vault key and a working backup; wrong stored password fails cleanly keeping credentials and authorized_keys. `147`: real-browser first-run password setup, server form (+ Test connection), backup form, Run now with live log, History row, restore confirmation dialog, Restore test dialog showing passed, Settings save; no console/page errors or 5xx; mobile-width pass over all navbar pages with no horizontal overflow. |
 | `150`–`155` | data safety | Faults that used to lose data; every file asserts restored bytes. `150`: an emptied source (local, SSH, SSH without rsync, S3, Docker volume, linked-copy parent) fails, alerts once and leaves versions and mirrors alone; `allowEmptySource` by REST and MCP. `151`: folder copies: odd paths in every direction, servers without rsync (excludes, planted symlinks), restores that repair same-size/same-mtime damage, destination inside the source, single-file sources, files deleted during a mirror run, symlinked source and self-named exclude with encryption. `152` (own instance `lb-rel-safety`): SIGKILL during a scheduled and a manual run, failed runs and version slots, versioned → dedup → mirror on one destination, an S3 key that may not delete, file retention, lost chunk packs, root-only `lost+found`, an alert delivered once after an outage (waits for the 5-minute alert check). `153`: Bro Space: friend offline during retention, own folder emptied, re-pairing. `154`: databases: missing SQLite source, cancelled PostgreSQL restores, deduplicated MariaDB with events/triggers/routines, MySQL with GTIDs, partitioned PostgreSQL, SQLite owner/mode over SSH. `155`: S3 folder deletions, unchanged upload whose object is gone, damaged Git mirror cache, backslash names/read-only folders/absolute symlinks, instance restored by hand (paused schedules, `acceptChangedArtifact`; reuses `lb-rel-safety`). Shared helpers in `src/lib/data-safety.ts` |
 
 Group helpers live in `src/lib/<group>.ts` (dedup helpers in `src/lib/dedup.ts`; recovery service lifecycle/API helpers in `src/lib/recovery.ts`). Background research used to write
@@ -282,30 +297,26 @@ enabled again.
 
 ## GitHub Actions
 
-`.github/workflows/e2e.yml` runs fetch → build → up → test → logs → down on
-`ubuntu-latest`, uploads `artifacts/` (JUnit report, compose logs, the tested
-revision) and publishes a check. Triggers: manual dispatch (repo, ref,
-published image, test filter), `workflow_call`, `repository_dispatch`
-(`lazybackup-e2e`) and nightly against `main`.
+`.github/workflows/e2e.yml` builds the images once and runs six shards, each on
+its own runner with a complete environment. The `result` job writes the totals
+on the run page. Each shard uploads its JUnit report, compose logs, screenshots
+of UI failures and the tested revision.
 
-From the LazyBackup repo:
+A seventh shard, `scheduled`, runs the scenarios that wait for real timers. It
+is on for the nightly run and for releases, and optional for manual runs
+(`scheduled_checks`).
+
+Triggers: nightly against LazyBackup `main`, manual dispatch (repo, ref,
+published image, scenario filter), `repository_dispatch` (`lazybackup-e2e`) and
+`workflow_call`, which is how LazyBackup runs it on every release:
 
 ```yaml
-# .github/workflows/e2e.yml in Ceneka/lazybackup
-name: E2E
-on:
-  workflow_dispatch:
-  pull_request:
-    types: [labeled, synchronize]
 jobs:
   e2e:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'e2e')
     uses: Ceneka/lb-test-suite/.github/workflows/e2e.yml@main
     with:
-      lazybackup_ref: ${{ github.event.pull_request.head.sha || github.sha }}
-    permissions:
-      contents: read
-      checks: write
+      lazybackup_ref: ${{ github.sha }}
+      scheduled_checks: true
 ```
 
 ## Adding a scenario
@@ -339,11 +350,6 @@ jobs:
 Use unique names/paths per run (`Date.now()` + random suffix): the environment
 (and SQLite DB) may be reused between `bin/lbt test` invocations. `bin/lbt down`
 removes volumes, so a fresh environment starts from zero.
-
-Ideas that the base is wired for but no scenario uses yet: server→local,
-local→server, server→server, S3 source/destination, Docker volume (local and
-on `ssh-docker`), database dumps/restores (postgres/mariadb/sqlite), age
-encryption, Bro Space pairing between `lb` and `lb-peer`, Git mirror backups.
 
 ## Notes and limitations
 

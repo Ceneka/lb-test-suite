@@ -138,12 +138,9 @@ afterAll(async () => {
 }, 120_000);
 
 describe('135 scheduled verify and restore test', () => {
-  test(
-    ENABLED
-      ? 'the ~15 min tick runs a deep verify and a restore test automatically (triggeredBy=schedule)'
-      : 'skipped without LBT_SCHEDULED_CHECKS=1 (15-minute scheduler tick)',
+  test.skipIf(!ENABLED)(
+    'the ~15 min tick runs a deep verify and a restore test automatically (triggeredBy=schedule)',
     async () => {
-      if (!ENABLED) return;
       const deadline = bootAt + FIRST_TICK_MS + 120_000;
 
       const scheduleRuns = await waitFor(

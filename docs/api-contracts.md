@@ -2,8 +2,8 @@
 
 Referencia para escribir escenarios E2E contra LazyBackup **solo por HTTP** (`/api/*` + `/mcp`), con sesión por cookie o `Authorization: Bearer`.
 
-- Repo estudiado: `/home/cnk/L/lazybackup` @ `26bc653` (2026-12-04), versión `0.5.2`.
-- Las rutas `archivo:línea` son **relativas a `/home/cnk/L/lazybackup`**. Son la fuente de verdad de cada contrato.
+- Repo estudiado: `lazybackup` @ `26bc653` (2026-12-04), versión `0.5.2`.
+- Las rutas `archivo:línea` son **relativas a `lazybackup`**. Son la fuente de verdad de cada contrato.
 - Convención de este doc: `…` en una respuesta JSON significa "campos omitidos por brevedad", no que el campo no exista.
 - Los IDs son `nanoid` o `randomUUID` según la tabla; **no asumas formato** (`src/lib/db/schema.ts`, AGENTS.md pitfall 9).
 

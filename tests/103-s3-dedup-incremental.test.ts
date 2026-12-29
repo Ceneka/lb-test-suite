@@ -46,7 +46,7 @@ async function runWatchingTmp(configId: string): Promise<{ run: HistoryEntry; tm
       for (const line of result.stdout.split('\n').map((l) => l.trim()).filter(Boolean)) {
         if (!tmpHits.includes(line)) tmpHits.push(line);
       }
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await new Promise((resolve) => setTimeout(resolve, 150));
     }
   })();
   try {
@@ -110,7 +110,7 @@ describe('103 s3 source dedup (incremental)', () => {
       ]);
       // Large object generated inside the mc container (argv limits).
       await mcRun(
-        `head -c 2097152 /dev/urandom > /tmp/big.bin && mc cp /tmp/big.bin lbt/${MINIO.sourceBucket}/${prefix}/big.bin >/dev/null`
+        `head -c 6291456 /dev/urandom > /tmp/big.bin && mc cp /tmp/big.bin lbt/${MINIO.sourceBucket}/${prefix}/big.bin >/dev/null`
       );
 
       const config = await lb.createBackup({

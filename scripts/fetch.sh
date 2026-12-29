@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Snapshot the LazyBackup source tree into .work/lazybackup.
 #
-#   LB_SOURCE  local directory (default /home/cnk/L/lazybackup) or a git URL
+#   LB_SOURCE  local directory (default ../lazybackup, next to this repo) or a git URL
 #   LB_REF     branch/tag/sha to check out when LB_SOURCE is a URL
 #
 # Local sources are snapshotted including uncommitted edits and untracked
@@ -14,7 +14,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-SRC="${LB_SOURCE:-/home/cnk/L/lazybackup}"
+SRC="${LB_SOURCE:-$ROOT/../lazybackup}"
 REF="${LB_REF:-}"
 WORK="$ROOT/.work"
 DEST="$WORK/lazybackup"

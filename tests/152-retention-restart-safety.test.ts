@@ -612,12 +612,9 @@ echo new > ${source}/readme.txt`
     TIMEOUT
   );
 
-  test(
-    ENABLED
-      ? 'the alert that could not be sent arrives exactly once when the endpoint is back'
-      : 'skipped without LBT_SCHEDULED_CHECKS=1 (5-minute alert resend)',
+  test.skipIf(!ENABLED)(
+    'the alert that could not be sent arrives exactly once when the endpoint is back',
     async () => {
-      if (!ENABLED) return;
       await waitFor(async () => (await alertsForRun(undelivered)).length > 0, {
         timeoutMs: 400_000,
         intervalMs: 2_000,

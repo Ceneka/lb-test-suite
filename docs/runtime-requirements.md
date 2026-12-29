@@ -1,9 +1,9 @@
 # Requisitos de runtime y catálogo de escenarios E2E — LazyBackup
 
-Investigación sobre `/home/cnk/L/lazybackup` (solo lectura) para la suite de
-`/home/cnk/L/lb-test-suite`. Todas las citas `archivo:línea` son relativas a
-`/home/cnk/L/lazybackup`, **salvo** las que empiezan con `env/`, que son de
-`/home/cnk/L/lb-test-suite/env`. Cuando el código no alcanza para afirmar algo,
+Investigación sobre `lazybackup` (solo lectura) para la suite de
+`lb-test-suite`. Todas las citas `archivo:línea` son relativas a
+`lazybackup`, **salvo** las que empiezan con `env/`, que son de
+`lb-test-suite/env`. Cuando el código no alcanza para afirmar algo,
 está marcado **DUDA**.
 
 ---
