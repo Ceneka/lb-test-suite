@@ -120,6 +120,19 @@ export async function waitForVerifyWaiting(
   );
 }
 
+/**
+ * Run `task` with lb-peer frozen. It syncs by itself every 45 s, so otherwise it
+ * can answer pending work while a test still expects it to be `waiting`.
+ */
+export async function whilePeerPaused<T>(task: () => Promise<T>): Promise<T> {
+  await compose(['pause', SERVICES.lbPeer]);
+  try {
+    return await task();
+  } finally {
+    await compose(['unpause', SERVICES.lbPeer]);
+  }
+}
+
 /** Start a verification and wait until the job hands over to the friend (`waiting`). */
 export async function startVerifyAndWaitWaiting(
   lb: LbClient,
@@ -127,9 +140,11 @@ export async function startVerifyAndWaitWaiting(
   readData: boolean,
   timeoutMs = 120_000
 ): Promise<{ verifyId: string; waiting: VerifyRunDetail }> {
-  const { verifyId } = await startVerify(lb, configId, readData);
-  const waiting = await waitForVerifyWaiting(lb, verifyId, timeoutMs);
-  return { verifyId, waiting };
+  return whilePeerPaused(async () => {
+    const { verifyId } = await startVerify(lb, configId, readData);
+    const waiting = await waitForVerifyWaiting(lb, verifyId, timeoutMs);
+    return { verifyId, waiting };
+  });
 }
 
 /**

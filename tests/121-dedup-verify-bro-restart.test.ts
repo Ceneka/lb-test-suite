@@ -30,6 +30,7 @@ import {
   type VerifyResultPayload,
 } from '../src/lib/dedup-verify';
 import {
+  whilePeerPaused,
   mailboxDrive,
   readPeerManifest,
   requirePeerArtifact,
@@ -138,23 +139,26 @@ describe('121 dedup verify Bro Space waiting survives lb restart', () => {
       expect(waiting.endTime).toBeNull();
       expect(waiting.result).not.toBeNull();
       expect(waiting.logOutput ?? '').toContain("Waiting for your friend's app to check");
-      const beforePending = await pendingCheckCount(verifyId);
-      expect(beforePending).toBeGreaterThanOrEqual(3);
+      const fresh = await whilePeerPaused(async () => {
+        const beforePending = await pendingCheckCount(verifyId);
+        expect(beforePending).toBeGreaterThanOrEqual(3);
 
-      // Restart lb; the waiting row and pending checks must survive startup.
-      const fresh = await restartLbService();
-      currentLb = fresh;
-      const afterRestart = await getVerifyRun(fresh, verifyId);
-      expect(afterRestart.id).toBe(verifyId);
-      expect(afterRestart.status).toBe('waiting');
-      expect(afterRestart.errorMessage ?? null).toBeNull();
-      expect(afterRestart.endTime).toBeNull();
-      expect(afterRestart.result).not.toBeNull();
-      expect(afterRestart.logOutput ?? '').toContain("Waiting for your friend's app to check");
-      const summaryAfterRestart = await getVerifySummary(fresh, config.id);
-      expect(summaryAfterRestart.running?.id).toBe(verifyId);
-      expect(summaryAfterRestart.running?.status).toBe('waiting');
-      expect(await pendingCheckCount(verifyId)).toBe(beforePending);
+        // Restart lb; the waiting row and pending checks must survive startup.
+        const restarted = await restartLbService();
+        currentLb = restarted;
+        const afterRestart = await getVerifyRun(restarted, verifyId);
+        expect(afterRestart.id).toBe(verifyId);
+        expect(afterRestart.status).toBe('waiting');
+        expect(afterRestart.errorMessage ?? null).toBeNull();
+        expect(afterRestart.endTime).toBeNull();
+        expect(afterRestart.result).not.toBeNull();
+        expect(afterRestart.logOutput ?? '').toContain("Waiting for your friend's app to check");
+        const summaryAfterRestart = await getVerifySummary(restarted, config.id);
+        expect(summaryAfterRestart.running?.id).toBe(verifyId);
+        expect(summaryAfterRestart.running?.status).toBe('waiting');
+        expect(await pendingCheckCount(verifyId)).toBe(beforePending);
+        return restarted;
+      });
 
       // Friend sync answers the checks; the restarted lb evaluates and finishes.
       const friendSync = mailboxDrive(peer, pair.peerSide.id);
