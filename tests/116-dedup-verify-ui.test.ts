@@ -139,8 +139,9 @@ describe('116 dedup verify/repair UI', () => {
           .getByText(/Repair finished/)
           .first()
           .waitFor({ state: 'visible', timeout: 90_000 });
+        // The live log says "pack(s) retired" before the result is shown.
         await dialog
-          .getByText(/pack.* retired/)
+          .getByText(/\d+ packs? retired/)
           .first()
           .waitFor({ state: 'visible', timeout: 15_000 });
         const repairText = normalizeText(await dialog.innerText());
