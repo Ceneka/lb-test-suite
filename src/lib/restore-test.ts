@@ -136,6 +136,9 @@ export async function restoreTestAndWait(
   configId: string,
   options: { historyId?: string; timeoutMs?: number } = {}
 ): Promise<RestoreTestRun> {
+  // LazyBackup answers `unavailable` when a backup ended in the same second the
+  // test started (it may have changed the files), so start in the next one.
+  await sleep(1_000 - (Date.now() % 1_000));
   const { verifyId } = await startRestoreTest(lb, configId, options);
   return waitForRestoreTestRun(lb, verifyId, options.timeoutMs ?? 300_000);
 }
