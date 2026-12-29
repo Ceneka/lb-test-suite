@@ -227,13 +227,16 @@ CREATE INDEX big_a ON big (a);`
             );
             expect(row.status).toBe('failed');
             expect(row.errorMessage).toContain('Cancelled by user');
-            expect(
-              await psql(
-                'postgres',
-                `SELECT count(*) FROM pg_stat_activity WHERE datname = '${database}'`
-              ),
-              `${where}: no session is left behind`
-            ).toBe('0');
+            // PostgreSQL ends a terminated session on its own time (rollback), and
+            // autovacuum may be visiting the table that just changed.
+            await waitFor(
+              async () =>
+                (await psql(
+                  'postgres',
+                  `SELECT count(*) FROM pg_stat_activity WHERE datname = '${database}' AND backend_type = 'client backend'`
+                )) === '0',
+              { timeoutMs: 10_000, label: `${where}: no session is left behind` }
+            );
             expect(await fingerprint(database), where).toBe(before);
 
             // The same backup still restores completely afterwards.
