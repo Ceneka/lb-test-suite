@@ -4,7 +4,9 @@
  * - A `read_only` API token may scrape it: 200 with
  *   `text/plain; version=0.0.4; charset=utf-8`.
  * - The body carries the `lazybackup_*` families for every backup, including
- *   the just-finished run's success timestamp, outcome, size and run counters.
+ *   the just-finished run's success timestamp, outcome, size and run counters,
+ *   plus the queue/storage gauges (`lazybackup_queued_runs`,
+ *   `lazybackup_storage_free_bytes`, `lazybackup_storage_total_bytes`).
  * - Without any credential the endpoint is not public (401) once the instance
  *   has auth enabled, which `bootstrap()` guarantees here.
  */
@@ -130,6 +132,33 @@ describe('81 prometheus metrics', () => {
       expect(
         sampleValue(body, labels('lazybackup_backup_last_duration_seconds'))
       ).toBeGreaterThanOrEqual(0);
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  test(
+    'exposes queued runs and storage free bytes',
+    async () => {
+      const response = await bearerRequest(baseUrl, readOnlyToken.token, 'GET', '/api/metrics');
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type') ?? '').toContain('text/plain');
+      const body = response.text;
+
+      expect(body).toContain('# TYPE lazybackup_queued_runs gauge');
+      const queued = sampleValue(body, 'lazybackup_queued_runs ');
+      expect(queued, `no lazybackup_queued_runs sample:\n${body.slice(0, 4000)}`).not.toBeNull();
+      expect(Number.isInteger(queued)).toBe(true);
+      expect(queued as number).toBeGreaterThanOrEqual(0);
+
+      expect(body).toContain('# TYPE lazybackup_storage_free_bytes gauge');
+      const freeBytes = sampleValue(body, 'lazybackup_storage_free_bytes ');
+      expect(freeBytes, 'no lazybackup_storage_free_bytes sample').not.toBeNull();
+      expect(freeBytes as number).toBeGreaterThan(0);
+
+      expect(body).toContain('# TYPE lazybackup_storage_total_bytes gauge');
+      const totalBytes = sampleValue(body, 'lazybackup_storage_total_bytes ');
+      expect(totalBytes).not.toBeNull();
+      expect(totalBytes as number).toBeGreaterThan(0);
     },
     TEST_TIMEOUT_MS
   );

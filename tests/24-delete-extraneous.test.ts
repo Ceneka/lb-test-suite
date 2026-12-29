@@ -1,9 +1,10 @@
 /**
- * P1-02 — `deleteExtraneous` on a local→ssh-b push.
+ * P1-02 — `deleteExtraneous` on a local→ssh-b push (one config, OFF→ON).
  *
- * On: deleting a file in the source makes it disappear from the destination and
- * rsync reports `deleting <name>`. Off: the stale file stays at the
- * destination, while a fresh run still updates the rest of the tree.
+ * Off: deleting a file in the source leaves the stale file at the destination
+ * while a fresh run still updates the rest of the tree. After switching the
+ * same config to ON with PUT, the next run removes the stale file and rsync
+ * reports `deleting <name>`.
  */
 import { beforeAll, describe, expect, test } from 'bun:test';
 import { compareManifests } from '../src/lib/assert';
@@ -40,11 +41,11 @@ async function removeFromSource(sourcePath: string): Promise<void> {
 
 describe('24 delete extraneous', () => {
   test(
-    'deleteExtraneous=true removes a file deleted in the source',
+    'deleteExtraneous=false keeps the stale file; switching it on removes it',
     async () => {
       const id = uniqueSuffix();
-      const sourcePath = `/data/del-on-src-${id}`;
-      const destinationPath = `/data/del-on-dst-${id}`;
+      const sourcePath = `/data/del-src-${id}`;
+      const destinationPath = `/data/del-dst-${id}`;
 
       await createDataset(SERVICES.lb, sourcePath);
       const before = await manifest(SERVICES.lb, sourcePath);
@@ -52,62 +53,7 @@ describe('24 delete extraneous', () => {
 
       const config = await lb.createBackup(
         pathBackupInput({
-          name: `delete-on-${id}`,
-          sourceKind: 'local',
-          sourcePath,
-          destinationKind: 'server',
-          destinationServerId: sshB.serverId,
-          destinationPath,
-          deleteExtraneous: true,
-        })
-      );
-      expect(config.deleteExtraneous).toBe(true);
-
-      const run1 = await lb.runBackupToCompletion(config.id, { timeoutMs: RUN_TIMEOUT_MS });
-      expect(run1.status).toBe('success');
-      expect(artifactPathOf(run1)).toBe(destinationPath);
-      compareManifests(
-        before,
-        await manifest(SERVICES.sshB, destinationPath),
-        `first push ${destinationPath} vs source`
-      );
-      expect(await pathExists(SERVICES.sshB, `${destinationPath}/remove-me.txt`)).toBe(true);
-
-      await removeFromSource(sourcePath);
-      const afterDelete = await manifest(SERVICES.lb, sourcePath);
-      expect(afterDelete.some((entry) => entry.path === 'remove-me.txt')).toBe(false);
-
-      const run2 = await lb.runBackupToCompletion(config.id, { timeoutMs: RUN_TIMEOUT_MS });
-      expect(run2.status).toBe('success');
-      const log2 = run2.logOutput ?? '';
-      expect(log2).toMatch(/deleting\s+remove-me\.txt/);
-
-      expect(
-        await pathExists(SERVICES.sshB, `${destinationPath}/remove-me.txt`),
-        'remove-me.txt must be deleted from the destination with --delete'
-      ).toBe(false);
-      compareManifests(
-        afterDelete,
-        await manifest(SERVICES.sshB, destinationPath),
-        `second push ${destinationPath} vs source after deletion`
-      );
-    },
-    TEST_TIMEOUT_MS
-  );
-
-  test(
-    'deleteExtraneous=false keeps the file that no longer exists in the source',
-    async () => {
-      const id = uniqueSuffix();
-      const sourcePath = `/data/del-off-src-${id}`;
-      const destinationPath = `/data/del-off-dst-${id}`;
-
-      await createDataset(SERVICES.lb, sourcePath);
-      const before = await manifest(SERVICES.lb, sourcePath);
-
-      const config = await lb.createBackup(
-        pathBackupInput({
-          name: `delete-off-${id}`,
+          name: `delete-${id}`,
           sourceKind: 'local',
           sourcePath,
           destinationKind: 'server',
@@ -131,6 +77,7 @@ describe('24 delete extraneous', () => {
       const afterDelete = await manifest(SERVICES.lb, sourcePath);
       expect(afterDelete.some((entry) => entry.path === 'remove-me.txt')).toBe(false);
 
+      // OFF: the stale file stays and the log does not report a delete.
       const run2 = await lb.runBackupToCompletion(config.id, { timeoutMs: RUN_TIMEOUT_MS });
       expect(run2.status).toBe('success');
       expect(run2.logOutput ?? '').not.toMatch(/deleting\s+remove-me\.txt/);
@@ -142,11 +89,32 @@ describe('24 delete extraneous', () => {
       expect(await readTextFile(SERVICES.sshB, `${destinationPath}/remove-me.txt`)).toBe(
         'remove me in v2\n'
       );
+      compareManifests(
+        before,
+        await manifest(SERVICES.sshB, destinationPath),
+        `destination ${destinationPath} after no-delete rerun`
+      );
 
-      // The destination now equals the *first* run (source before deletion),
-      // i.e. the rest of the tree was updated and nothing else was removed.
-      const landed = await manifest(SERVICES.sshB, destinationPath);
-      compareManifests(before, landed, `destination ${destinationPath} after no-delete rerun`);
+      // ON: the next run deletes the stale file from the destination.
+      const updated = await lb.put<{ deleteExtraneous?: boolean }>(
+        `/api/backups/${config.id}`,
+        { deleteExtraneous: true }
+      );
+      expect(updated.data.deleteExtraneous).toBe(true);
+
+      const run3 = await lb.runBackupToCompletion(config.id, { timeoutMs: RUN_TIMEOUT_MS });
+      expect(run3.status).toBe('success');
+      expect(run3.logOutput ?? '').toMatch(/deleting\s+remove-me\.txt/);
+
+      expect(
+        await pathExists(SERVICES.sshB, `${destinationPath}/remove-me.txt`),
+        'remove-me.txt must be deleted from the destination with --delete'
+      ).toBe(false);
+      compareManifests(
+        afterDelete,
+        await manifest(SERVICES.sshB, destinationPath),
+        `destination ${destinationPath} vs source after deletion`
+      );
     },
     TEST_TIMEOUT_MS
   );

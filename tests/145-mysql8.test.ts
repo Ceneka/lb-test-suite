@@ -129,14 +129,28 @@ async function viewNames(database: string): Promise<string[]> {
 }
 
 async function assertRestoredObjects(database: string, rows: number): Promise<void> {
-  expect(await mysql8Query(database, 'SELECT count(*) FROM items;')).toBe(String(rows));
-  expect(await mysql8Query(database, MYSQL8_CHECKSUM_SQL)).toMatch(/^[0-9a-f]{32}$/);
-  expect(await triggerNames(database)).toContain('trg_items_after_insert');
-  expect(await routineNames(database)).toEqual(['fn_label', 'sp_touch_item']);
-  expect(await eventNames(database)).toContain('ev_nightly');
-  expect(await viewNames(database)).toContain('item_labels');
-  expect(await mysql8Query(database, "SELECT fn_label('id-', 7);")).toBe('id-7');
-  expect(await mysql8Query(database, 'SELECT count(*) FROM item_labels;')).toBe(String(rows));
+  const summary = await mysql8Query(
+    database,
+    `SELECT CONCAT_WS('|',
+      (SELECT COUNT(*) FROM items),
+      (${MYSQL8_CHECKSUM_SQL.trim().replace(/;$/, '')}),
+      COALESCE((SELECT GROUP_CONCAT(TRIGGER_NAME ORDER BY TRIGGER_NAME) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = '${database}'), ''),
+      COALESCE((SELECT GROUP_CONCAT(ROUTINE_NAME ORDER BY ROUTINE_NAME) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = '${database}'), ''),
+      COALESCE((SELECT GROUP_CONCAT(EVENT_NAME ORDER BY EVENT_NAME) FROM information_schema.EVENTS WHERE EVENT_SCHEMA = '${database}'), ''),
+      COALESCE((SELECT GROUP_CONCAT(TABLE_NAME ORDER BY TABLE_NAME) FROM information_schema.VIEWS WHERE TABLE_SCHEMA = '${database}'), ''),
+      (SELECT fn_label('id-', 7)),
+      (SELECT COUNT(*) FROM item_labels)
+    );`
+  );
+  const [count, checksum, triggers, routines, events, views, label, viewCount] = summary.split('|');
+  expect(count).toBe(String(rows));
+  expect(checksum).toMatch(/^[0-9a-f]{32}$/);
+  expect(triggers).toContain('trg_items_after_insert');
+  expect(routines).toBe('fn_label,sp_touch_item');
+  expect(events).toContain('ev_nightly');
+  expect(views).toContain('item_labels');
+  expect(label).toBe('id-7');
+  expect(viewCount).toBe(String(rows));
 
   // Trigger fires after restore.
   const auditBefore = Number(await mysql8Query(database, 'SELECT count(*) FROM audit_log;'));
@@ -144,17 +158,19 @@ async function assertRestoredObjects(database: string, rows: number): Promise<vo
     database,
     `INSERT INTO items VALUES (999, 'triggered row', NULL, 1.0000, NULL, '2024-01-01 00:00:00');`
   );
-  expect(Number(await mysql8Query(database, 'SELECT count(*) FROM audit_log;'))).toBe(
-    auditBefore + 1
+  const audit = await mysql8Query(
+    database,
+    "SELECT CONCAT_WS('|', (SELECT COUNT(*) FROM audit_log), (SELECT action FROM audit_log WHERE item_id = 999));"
   );
-  expect(
-    await mysql8Query(database, "SELECT action FROM audit_log WHERE item_id = 999;")
-  ).toBe('insert');
+  const [auditAfter, action] = audit.split('|');
+  expect(Number(auditAfter)).toBe(auditBefore + 1);
+  expect(action).toBe('insert');
 
-  // Procedure is callable and updates data.
-  await mysql8Script(database, 'CALL sp_touch_item(2);');
-  expect(await mysql8Query(database, 'SELECT label FROM items WHERE id = 2;')).toEndWith('!');
-  // Clean up the trigger test row so checksums stay comparable.
+  // Procedure is callable and updates data; it acts on the throwaway row so
+  // the restored database returns to its exact original state after cleanup.
+  await mysql8Script(database, 'CALL sp_touch_item(999);');
+  expect(await mysql8Query(database, 'SELECT label FROM items WHERE id = 999;')).toEndWith('!');
+  // Clean up the trigger/procedure test row so checksums stay comparable.
   await mysql8Script(database, 'DELETE FROM audit_log WHERE item_id = 999; DELETE FROM items WHERE id = 999;');
 }
 
@@ -260,11 +276,6 @@ DROP VIEW item_labels;`
       expect(restored.log ?? '').toContain('Restore completed successfully.');
       expect(await mysql8Query(database, MYSQL8_CHECKSUM_SQL)).toBe(originalChecksum);
       await assertRestoredObjects(database, 20);
-      // The procedure/trigger test left item 2 with a '!' suffix; re-restore
-      // to get back to the exact original state for the restore test.
-      const reRestored = await lb.restore(run.id, { allowRetarget: true });
-      expect(reRestored.success).toBe(true);
-      expect(await mysql8Query(database, MYSQL8_CHECKSUM_SQL)).toBe(originalChecksum);
 
       // --- Restore to another database --------------------------------------
       const otherRestore = await lb.restore(run.id, {

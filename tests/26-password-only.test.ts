@@ -3,9 +3,10 @@
  *
  * Contract checked here:
  * - Test connection works for `lbt`/`lbtpass` (password auth).
- * - Since v0.7.0 any backup that transfers through a password-only server
- *   (path source or destination, database/volume source) is rejected at save
- *   time with 400 and a message pointing at "Switch to SSH key".
+ * - Since v0.7.0 a backup that transfers through a password-only server
+ *   (path destination, database source) is rejected at save time with 400 and
+ *   a message pointing at "Switch to SSH key". The path-source rejection is
+ *   covered in 146.
  */
 import { beforeAll, describe, expect, test } from 'bun:test';
 import { SERVICES, SSH } from '../src/lib/env';
@@ -45,7 +46,7 @@ describe('26 password-only endpoints', () => {
   }, 60_000);
 
   test(
-    'path backups through a password-only destination or source are rejected with 400',
+    'a path backup to a password-only destination is rejected with 400',
     async () => {
       const id = uniqueSuffix();
 
@@ -66,23 +67,6 @@ describe('26 password-only endpoints', () => {
       expect(destError).toContain('uses password login');
       expect(destError).toContain('need key authentication');
       expect(destError).toContain('Switch to SSH key');
-
-      const fromPasswordServer = await lb.post<{ error?: string }>(
-        '/api/backups',
-        pathBackupInput({
-          name: `pw-src-${id}`,
-          sourceKind: 'server',
-          serverId: passwordServerId,
-          sourcePath: `/data/pw-src-${id}`,
-          destinationKind: 'local',
-          destinationPath: `/backups/pw-src-${id}`,
-        }),
-        { allowError: true }
-      );
-      expect(fromPasswordServer.status).toBe(400);
-      const sourceError = errorOf(fromPasswordServer.data);
-      expect(sourceError).toContain('uses password login');
-      expect(sourceError).toContain('Switch to SSH key');
     },
     TEST_TIMEOUT_MS
   );

@@ -10,7 +10,8 @@
  *       the target to appear, then SIGKILL.
  *
  * After every restart: the `running` history/restore row is `failed` with the
- * interrupted message; the interrupted restore sends `restore.failed` once;
+ * interrupted message; the interrupted restore sends `restore.failed` once
+ * (duplicate startup notifications are unit-tested in restore-runs.test.ts);
  * the next run works, restores byte-for-byte, and deep verify is `ok`; runs
  * from before the cut still restore; crash leftovers (`.partial` and
  * `lazybackup-*` temp dirs) are swept once stale; no stale lock blocks a run.
@@ -21,7 +22,6 @@ import {
   clearWebhookRequests,
   readWebhookRequests,
   setSettings,
-  sleep,
   waitForWebhookReceiver,
   waitFor,
   webhookUrl,
@@ -85,7 +85,6 @@ const restoreCfg = {} as {
   manifestV2: Awaited<ReturnType<typeof manifest>>;
 };
 let restoreCutId = '';
-let restoreCutWebhookAt = 0;
 
 const WATCH_DEDUP_STAGING = `
 i=0
@@ -461,7 +460,6 @@ exit 1
         },
         { timeoutMs: 30_000, intervalMs: 200, label: 'restore.failed webhook' }
       );
-      restoreCutWebhookAt = Date.now();
       const body = JSON.parse(delivered[0]!.body) as Record<string, string>;
       expect(body.restoreId).toBe(restoreCutId);
       expect(body.restoreTarget).toContain(restoreCfg.target);
@@ -532,19 +530,6 @@ find /backups -name '.*.partial' -type f -exec touch -d @${oldEpoch} {} + 2>/dev
         `find /data -maxdepth 1 -name '.*.lazybackup-restore-*' -print`
       );
       expect(restoreTemps.stdout.trim(), 'the killed restore left its temp dir behind').toBe('');
-
-      // Another restart must not send restore.failed again, and the
-      // interrupted restore row stays failed.
-      await stopRelInstance(SERVICE);
-      await loginFresh();
-      const afterRestart = await lb.get<{ status: string }>(`/api/restores/${restoreCutId}`);
-      expect(afterRestart.data.status).toBe('failed');
-      await sleep(1_000);
-      const restoreFailed = (await requestsForPath()).filter(
-        (r) => r.body.includes('"event":"restore.failed"') && r.body.includes(restoreCutId)
-      );
-      expect(restoreFailed.length, 'restore.failed must fire once').toBe(1);
-      expect(restoreCutWebhookAt).toBeGreaterThan(0);
     },
     TEST_TIMEOUT_MS
   );

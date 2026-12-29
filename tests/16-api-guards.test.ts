@@ -3,12 +3,10 @@
  *
  * - duplicate destination path -> 409, with trailing slashes, `.`, `..` and
  *   duplicate-slash aliases collapsed (B3 fixed in v0.8),
- * - invalid cron -> 400 (5-field requirement),
  * - nonexistent referenced endpoint ids -> 400 with the offending field,
  * - restore to forbidden local targets (/, /proc, storage root, instance data
  *   dir, the DB file, and the backup's own destination) -> 400,
- * - unnormalized restore target -> 400,
- * - PUT merge semantics: omitted keeps, null resets.
+ * - unnormalized restore target -> 400.
  */
 import { beforeAll, describe, expect, test } from 'bun:test';
 import { SERVICES } from '../src/lib/env';
@@ -38,7 +36,7 @@ type GuardConfig = {
 
 describe('16 API guards', () => {
   test(
-    'duplicate local destination is 409 (trailing slashes normalized)',
+    'duplicate local destination is 409 (slashes and . / .. normalized)',
     async () => {
       const id = uniqueSuffix();
       const destination = `/backups/guard-dup-${id}`;
@@ -52,7 +50,13 @@ describe('16 API guards', () => {
         })
       );
 
-      for (const alias of [`${destination}/`, `${destination}///`]) {
+      for (const alias of [
+        `${destination}/`,
+        `${destination}///`,
+        `/backups/./guard-dup-${id}`,
+        `/backups/${id}/../guard-dup-${id}`,
+        `${destination}/.`,
+      ]) {
         const duplicate = await lb.post(
           '/api/backups',
           localPathBackupInput({
@@ -93,26 +97,6 @@ describe('16 API guards', () => {
     },
     TEST_TIMEOUT_MS
   );
-
-  test('invalid cron expressions are rejected with 400', async () => {
-    const id = uniqueSuffix();
-    for (const schedule of ['every minute', '0 0 3 * * *', '0 3 * *']) {
-      const res = await lb.post(
-        '/api/backups',
-        {
-          ...localPathBackupInput({
-            name: `guard-cron-${id}`,
-            sourcePath: `/data/guard-cron-src-${id}`,
-            destinationPath: `/backups/guard-cron-dst-${id}`,
-          }),
-          schedule,
-        },
-        { allowError: true }
-      );
-      expect(res.status, `schedule ${JSON.stringify(schedule)} must be rejected`).toBe(400);
-      expect(JSON.stringify(res.data)).toContain('Invalid cron expression');
-    }
-  });
 
   test('nonexistent referenced endpoint ids are rejected with 400', async () => {
     const id = uniqueSuffix();
@@ -234,84 +218,6 @@ describe('16 API guards', () => {
       expect((unnormalized.data as { error?: string }).error).toBe(
         'Target path must be normalized'
       );
-    },
-    TEST_TIMEOUT_MS
-  );
-
-  test('PUT merges: omitted key keeps the stored value, null resets it', async () => {
-    const id = uniqueSuffix();
-    const name = `guard-merge-${id}`;
-    const destination = `/backups/guard-merge-${id}`;
-    const config = await lb.createBackup(
-      localPathBackupInput({
-        name,
-        sourcePath: `/data/guard-merge-src-${id}`,
-        destinationPath: destination,
-        enableVersioning: true,
-        versionsToKeep: 5,
-      })
-    ) as GuardConfig;
-
-    // Value update: only versionsToKeep changes.
-    const updated = (await lb.put(`/api/backups/${config.id}`, { versionsToKeep: 7 }))
-      .data as GuardConfig;
-    expect(updated.versionsToKeep).toBe(7);
-    expect(updated.name).toBe(name);
-    expect(updated.destinationPath).toBe(destination);
-    expect(updated.enabled).toBe(false);
-
-    const reread = (await lb.get(`/api/backups/${config.id}`)).data as GuardConfig;
-    expect(reread.versionsToKeep).toBe(7);
-    expect(reread.name).toBe(name);
-
-    // null resets the nullable column.
-    const cleared = (await lb.put(`/api/backups/${config.id}`, { versionsToKeep: null }))
-      .data as GuardConfig;
-    expect(cleared.versionsToKeep).toBeNull();
-    expect(cleared.name).toBe(name);
-    expect(cleared.destinationPath).toBe(destination);
-    expect(((await lb.get(`/api/backups/${config.id}`)).data as GuardConfig).versionsToKeep)
-      .toBeNull();
-
-    // Omitted afterwards still keeps the null; the explicit value changes.
-    const renamed = (await lb.put(`/api/backups/${config.id}`, { name: `${name}-renamed` }))
-      .data as GuardConfig;
-    expect(renamed.versionsToKeep).toBeNull();
-    expect(renamed.name).toBe(`${name}-renamed`);
-    expect(renamed.destinationPath).toBe(destination);
-    expect(renamed.enabled).toBe(false);
-  });
-
-  test(
-    'duplicate local destination with . or .. segments is 409',
-    async () => {
-      const id = uniqueSuffix();
-      const destination = `/backups/guard-dot-${id}`;
-      await lb.createBackup(
-        localPathBackupInput({
-          name: `guard-dot-${id}`,
-          sourcePath: `/data/guard-dot-src-${id}`,
-          destinationPath: destination,
-        })
-      );
-
-      const aliases = [
-        `/backups/./guard-dot-${id}`,
-        `/backups/${id}/../guard-dot-${id}`,
-        `${destination}/.`,
-      ];
-      for (const alias of aliases) {
-        const duplicate = await lb.post(
-          '/api/backups',
-          localPathBackupInput({
-            name: `guard-dot-alias-${id}`,
-            sourcePath: `/data/guard-dot-alias-src-${id}`,
-            destinationPath: alias,
-          }),
-          { allowError: true }
-        );
-        expect(duplicate.status, `alias ${alias} resolves to the same directory`).toBe(409);
-      }
     },
     TEST_TIMEOUT_MS
   );

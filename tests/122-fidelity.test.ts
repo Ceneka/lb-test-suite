@@ -4,20 +4,13 @@
  * A1. MariaDB scheduled events: a database with an EVENT dumps/restores the
  *     event; a dump user without the EVENT privilege still succeeds and logs
  *     exactly one WARNING naming the GRANT EVENT needed.
- * A2. preserveMetadata over real SSH: pull server→local and restore to the
- *     server keeps hard links (same inode), user.* xattrs, sparse files and
- *     numeric uid/gid; validate reports rsync ACL/xattr support; dedup or
- *     encryption combined with preserveMetadata is rejected with 400.
- *     The SSH fixture image now ships setfacl/getfacl, so real POSIX ACL
- *     entries are created and checked too (extended coverage in 144).
  * A3. A restore failing inside the job sends exactly one `restore.failed`
- *     webhook with restoreId/restoreTarget; a user-cancelled restore and a
- *     pre-job 400 validation stay silent.
+ *     webhook with restoreId/restoreTarget; a pre-job 400 validation stays
+ *     silent.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import {
   clearWebhookRequests,
-  mintApiToken,
   readWebhookRequests,
   restoreSettings,
   setSettings,
@@ -29,7 +22,6 @@ import {
   type SettingsSnapshot,
 } from '../src/lib/auth-notify';
 import {
-  MARIADB_CHECKSUM_SQL,
   RUN_TIMEOUT_MS,
   TEST_TIMEOUT_MS,
   idSuffix,
@@ -41,18 +33,10 @@ import {
   uniqueSuffix,
 } from '../src/lib/docker-db';
 import { MARIADB, SERVICES, execInService, shQuote } from '../src/lib/env';
-import {
-  createSparseFile,
-  installPaxXattrFile,
-  readXattrHexInLb,
-  readXattrInLb,
-  readXattrViaGnuTar,
-} from '../src/lib/fidelity';
-import { createDataset, pathExists } from '../src/lib/fixtures';
+import { createDataset } from '../src/lib/fixtures';
 import { LbClient } from '../src/lib/lb';
-import { localPathBackupInput, removePath, treeManifest } from '../src/lib/local-semantics';
-import { pathExistsInService, statPath } from '../src/lib/selective';
-import { createRootServer, pathBackupInput } from '../src/lib/server-paths';
+import { localPathBackupInput } from '../src/lib/local-semantics';
+import { createRootServer } from '../src/lib/server-paths';
 
 const WEBHOOK_KEYS = [
   'failureWebhookUrl',
@@ -60,10 +44,6 @@ const WEBHOOK_KEYS = [
   'failureWebhookHeaders',
   'failureWebhookBody',
 ] as const;
-
-const XATTR_KEY = 'user.lbt_test';
-const XATTR_VALUE = 'lbt-xattr-value';
-const SPARSE_SIZE = 4 * 1024 * 1024;
 
 let lb: LbClient;
 let serverId = '';
@@ -275,172 +255,7 @@ FLUSH PRIVILEGES;`
   );
 
   test(
-    'A2: preserveMetadata over SSH keeps hard links, xattrs, sparse files and numeric ids; invalid combinations are 400',
-    async () => {
-      const id = uniqueSuffix();
-      const source = `/data/pm-src-${id}`;
-      const destination = `/backups/pm-dst-${id}`;
-      const restored = `/data/pm-restored-${id}`;
-      cleanupDirs.push(
-        { service: SERVICES.sshA, path: source },
-        { service: SERVICES.sshA, path: restored },
-        { service: SERVICES.lb, path: destination }
-      );
-
-      // Guard combinations first.
-      for (const [flag, phrase] of [
-        ['enableDedup', 'preserveMetadata cannot be combined with deduplicated storage'],
-        ['enableEncryption', 'preserveMetadata cannot be combined with encryption'],
-      ] as const) {
-        const payload = {
-          ...localPathBackupInput({
-            name: `pm-guard-${flag}-${id}`,
-            sourcePath: `/data/pm-guard-src-${id}`,
-            destinationPath: `/backups/pm-guard-dst-${id}`,
-          }),
-          preserveMetadata: true,
-          [flag]: true,
-        };
-        const res = await lb.post<{ error?: string; details?: unknown }>(
-          '/api/backups',
-          payload,
-          { allowError: true }
-        );
-        expect(res.status, `preserveMetadata + ${flag}`).toBe(400);
-        expect(res.text).toContain(phrase);
-      }
-
-      // --- Source tree on ssh-a ---------------------------------------------
-      await execInService(
-        SERVICES.sshA,
-        `set -eu
-rm -rf ${shQuote(source)}
-mkdir -p ${shQuote(`${source}/dir`)}
-printf 'plain content\\n' > ${shQuote(`${source}/plain.txt`)}
-chmod 640 ${shQuote(`${source}/plain.txt`)}
-printf 'hardlinked content\\n' > ${shQuote(`${source}/hard-a.txt`)}
-ln ${shQuote(`${source}/hard-a.txt`)} ${shQuote(`${source}/hard-b.txt`)}
-printf 'owned content\\n' > ${shQuote(`${source}/owned.txt`)}
-chown 12345:23456 ${shQuote(`${source}/owned.txt`)}
-setfacl -m u:54321:r-- ${shQuote(`${source}/owned.txt`)}
-printf 'inside dir\\n' > ${shQuote(`${source}/dir/inner.txt`)}
-chmod 750 ${shQuote(`${source}/dir`)}`
-      );
-      await installPaxXattrFile(
-        SERVICES.sshA,
-        source,
-        'xattr.txt',
-        'xattr content\n',
-        XATTR_KEY,
-        XATTR_VALUE
-      );
-      await createSparseFile(
-        SERVICES.sshA,
-        `${source}/sparse.bin`,
-        SPARSE_SIZE,
-        'sparse-head\n',
-        'sparse-tail\n'
-      );
-
-      const srcHardA = await statPath(SERVICES.sshA, `${source}/hard-a.txt`);
-      const srcHardB = await statPath(SERVICES.sshA, `${source}/hard-b.txt`);
-      expect(srcHardA.ino).toBe(srcHardB.ino);
-      expect(srcHardA.links).toBe(2);
-      const srcSparse = await statPath(SERVICES.sshA, `${source}/sparse.bin`);
-      expect(srcSparse.size).toBe(SPARSE_SIZE);
-      expect(srcSparse.blocks * 512).toBeLessThan(SPARSE_SIZE / 2);
-      expect(await readXattrViaGnuTar(SERVICES.sshA, `${source}/xattr.txt`, XATTR_KEY, XATTR_VALUE)).toBe(1);
-
-      const config = await lb.createBackup({
-        ...pathBackupInput({
-          name: `pm-ssh-${id}`,
-          sourceKind: 'server',
-          serverId,
-          sourcePath: source,
-          destinationKind: 'local',
-          destinationPath: destination,
-        }),
-        preserveMetadata: true,
-      });
-      configIds.push(config.id);
-
-      // Validate reports rsync ACL/xattr support on all endpoints.
-      const validate = await lb.post<{
-        ok: boolean;
-        checks: Array<{ id: string; label: string; status: string; message: string }>;
-      }>(`/api/backups/${config.id}/validate`);
-      expect(validate.data.ok).toBe(true);
-      const metadataCheck = validate.data.checks.find((check) => check.id === 'preserve-metadata');
-      expect(metadataCheck, JSON.stringify(validate.data.checks)).toBeDefined();
-      expect(metadataCheck!.status).toBe('pass');
-      expect(metadataCheck!.message).toContain('rsync supports ACLs and xattrs on all endpoints');
-
-      const run = await lb.runBackupToCompletion(config.id, { timeoutMs: RUN_TIMEOUT_MS });
-      expect(run.status).toBe('success');
-      expect(run.artifactPath).toBe(destination);
-
-      // --- Local destination (pulled from ssh-a) ----------------------------
-      const dstHardA = await statPath(SERVICES.lb, `${destination}/hard-a.txt`);
-      const dstHardB = await statPath(SERVICES.lb, `${destination}/hard-b.txt`);
-      expect(dstHardA.ino).toBe(dstHardB.ino);
-      expect(dstHardA.links).toBe(2);
-      const dstSparse = await statPath(SERVICES.lb, `${destination}/sparse.bin`);
-      expect(dstSparse.size).toBe(SPARSE_SIZE);
-      expect(dstSparse.blocks * 512).toBeLessThan(SPARSE_SIZE / 2);
-      const dstOwned = await statPath(SERVICES.lb, `${destination}/owned.txt`);
-      expect(dstOwned.uid).toBe('12345');
-      expect(dstOwned.gid).toBe('23456');
-      const dstPlain = await statPath(SERVICES.lb, `${destination}/plain.txt`);
-      expect(dstPlain.mode).toBe('640');
-      expect(await readXattrInLb(`${destination}/xattr.txt`, XATTR_KEY)).toBe(XATTR_VALUE);
-      const localAcl = await readXattrHexInLb(`${destination}/owned.txt`, 'system.posix_acl_access');
-      expect(localAcl, 'ACL xattr on the local destination').toBeTruthy();
-      expect(localAcl!.startsWith('02000000')).toBe(true);
-
-      // --- Restore back onto ssh-a ------------------------------------------
-      const restore = await lb.restore(run.id, {
-        targetPath: restored,
-        targetServerId: serverId,
-        allowRetarget: true,
-      });
-      expect(restore.success).toBe(true);
-      expect(restore.targetPath).toBe(restored);
-      expect(restore.log ?? '').toContain('Restore completed successfully.');
-
-      const resHardA = await statPath(SERVICES.sshA, `${restored}/hard-a.txt`);
-      const resHardB = await statPath(SERVICES.sshA, `${restored}/hard-b.txt`);
-      expect(resHardA.ino).toBe(resHardB.ino);
-      expect(resHardA.links).toBe(2);
-      const resSparse = await statPath(SERVICES.sshA, `${restored}/sparse.bin`);
-      expect(resSparse.size).toBe(SPARSE_SIZE);
-      expect(resSparse.blocks * 512).toBeLessThan(SPARSE_SIZE / 2);
-      const resOwned = await statPath(SERVICES.sshA, `${restored}/owned.txt`);
-      expect(resOwned.uid).toBe('12345');
-      expect(resOwned.gid).toBe('23456');
-      const resPlain = await statPath(SERVICES.sshA, `${restored}/plain.txt`);
-      expect(resPlain.mode).toBe('640');
-      expect(await readXattrViaGnuTar(SERVICES.sshA, `${restored}/xattr.txt`, XATTR_KEY, XATTR_VALUE)).toBe(1);
-      const restoredAcl = (
-        await execInService(SERVICES.sshA, `getfacl -p ${shQuote(`${restored}/owned.txt`)} 2>/dev/null`)
-      ).stdout;
-      expect(restoredAcl).toContain('user:54321:r--');
-      const resDir = await statPath(SERVICES.sshA, `${restored}/dir`);
-      expect(resDir.mode).toBe('750');
-      // Content of sparse file: head and tail survived.
-      const sparseHead = (
-        await execInService(SERVICES.sshA, `head -c 12 ${shQuote(`${restored}/sparse.bin`)}`)
-      ).stdout;
-      expect(sparseHead).toBe('sparse-head\n');
-      const sparseTail = (
-        await execInService(SERVICES.sshA, `tail -c 12 ${shQuote(`${restored}/sparse.bin`)}`)
-      ).stdout;
-      expect(sparseTail).toBe('sparse-tail\n');
-    },
-    TEST_TIMEOUT_MS
-  );
-
-  test(
-    'A3: failed restore sends restore.failed once with restoreId/restoreTarget; cancel and 400 validation stay silent',
+    'A3: failed restore sends restore.failed once with restoreId/restoreTarget; pre-job 400 validation stays silent',
     async () => {
       const id = uniqueSuffix();
       const hookPath = `/restore-failed-${id}`;
@@ -533,77 +348,6 @@ chmod 750 ${shQuote(`${source}/dir`)}`
         );
         expect(invalid.status).toBe(400);
 
-        // Cancel a running restore: no webhook.
-        const bigSource = `/data/rf-big-src-${id}`;
-        const bigDestination = `/backups/rf-big-dst-${id}`;
-        const bigTarget = `/data/rf-big-restored-${id}`;
-        cleanupDirs.push(
-          { service: SERVICES.lb, path: bigSource },
-          { service: SERVICES.lb, path: bigDestination },
-          { service: SERVICES.lb, path: bigTarget }
-        );
-        await execInService(
-          SERVICES.lb,
-          `mkdir -p ${shQuote(bigSource)} && head -c 402653184 /dev/zero > ${shQuote(
-            `${bigSource}/big.bin`
-          )}`
-        );
-        const bigConfig = await lb.createBackup(
-          localPathBackupInput({
-            name: `rf-big-${id}`,
-            sourcePath: bigSource,
-            destinationPath: bigDestination,
-          })
-        );
-        configIds.push(bigConfig.id);
-        const bigRun = await lb.runBackupToCompletion(bigConfig.id, {
-          timeoutMs: RUN_TIMEOUT_MS,
-        });
-        expect(bigRun.status).toBe('success');
-
-        const start = await lb.post<{ restoreId?: string; status?: string }>(
-          `/api/history/${bigRun.id}/restore`,
-          { confirm: true, allowRetarget: true, targetPath: bigTarget },
-          { allowError: true }
-        );
-        expect(start.status).toBe(202);
-        const cancelledRestoreId = String(start.data.restoreId ?? '');
-        expect(cancelledRestoreId.length).toBeGreaterThan(0);
-
-        let cancelStatus = 0;
-        let cancelBody: { cancelled?: boolean; error?: string } = {};
-        const cancelDeadline = Date.now() + 20_000;
-        while (Date.now() < cancelDeadline) {
-          const cancel = await lb.post<{ cancelled?: boolean; error?: string }>(
-            `/api/restores/${cancelledRestoreId}/cancel`,
-            undefined,
-            { allowError: true }
-          );
-          cancelStatus = cancel.status;
-          cancelBody = cancel.data;
-          if (cancel.status === 200) break;
-          if (cancel.status !== 404) {
-            throw new Error(
-              `cancel restore ${cancelledRestoreId} answered ${cancel.status}: ${cancel.text.slice(0, 400)}`
-            );
-          }
-          await sleep(100);
-        }
-        expect(cancelStatus).toBe(200);
-        expect(cancelBody.cancelled).toBe(true);
-
-        let row: { status?: string; errorMessage?: string | null } = {};
-        const rowDeadline = Date.now() + 60_000;
-        while (Date.now() < rowDeadline) {
-          row = (await lb.get<{ status?: string; errorMessage?: string | null }>(
-            `/api/restores/${cancelledRestoreId}`
-          )).data;
-          if (row.status !== 'running') break;
-          await sleep(200);
-        }
-        expect(row.status).toBe('failed');
-        expect(row.errorMessage).toBe('Cancelled by user');
-
         // Give a buggy fire-and-forget notification a moment to show up, then
         // assert the failed restore's webhook is the only one.
         await sleep(1_000);
@@ -621,10 +365,6 @@ chmod 750 ${shQuote(`${source}/dir`)}`
           .filter((body): body is Record<string, unknown> => body !== null && body.event === 'restore.failed');
         expect(restoreFailed).toHaveLength(1);
         expect(restoreFailed[0]!.restoreId).toBe(failedRow!.id);
-        expect(
-          restoreFailed.some((entry) => entry.restoreId === cancelledRestoreId),
-          'cancelled restore must not send restore.failed'
-        ).toBe(false);
         expect(requests.some((request) => request.body.includes(`rf-invalid-${id}`))).toBe(false);
       } finally {
         await restoreSettings(lb, previousSettings).catch(() => undefined);

@@ -40,7 +40,7 @@ async function runToFinished(configId: string): Promise<HistoryEntry> {
   while (Date.now() < deadline) {
     last = await lb.getHistory(historyId);
     if (last.status === 'success' || last.status === 'failed') return last;
-    await sleep(500);
+    await sleep(200);
   }
   throw new Error(
     `run ${historyId} did not finish within ${RUN_TIMEOUT_MS}ms ` +

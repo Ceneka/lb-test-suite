@@ -149,6 +149,29 @@ async function expectEmptyFailure(run: HistoryEntry): Promise<void> {
   expect(await alertsForRun(run.id), 'one alert per failed run').toHaveLength(1);
 }
 
+/** Run independent cases concurrently in batches of at most three, keeping labels in errors. */
+async function inBatches<T>(
+  items: T[],
+  labelOf: (item: T) => string,
+  run: (item: T) => Promise<void>
+): Promise<void> {
+  for (let start = 0; start < items.length; start += 3) {
+    const batch = items.slice(start, start + 3);
+    const results = await Promise.allSettled(
+      batch.map(async (item) => {
+        try {
+          await run(item);
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          throw new Error(`${labelOf(item)}: ${detail}`);
+        }
+      })
+    );
+    const failure = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+    if (failure) throw failure.reason;
+  }
+}
+
 beforeAll(async () => {
   lb = await LbClient.create('lb');
   await lb.bootstrap();
@@ -211,45 +234,49 @@ describe('150 empty source guard', () => {
     ],
   ];
 
-  for (const [label, places] of versioned) {
-    test(
-      `keep=2, ${label}: three empty runs fail and both good versions survive`,
-      async () => {
-        const { source, destination } = places();
-        const slug = label.replace(/[^a-z0-9]+/gi, '-');
-        const config = await lb.createBackup(
-          safetyBackup({
-            name: `empty-ver-${slug}-${id}`,
-            source: source.endpoint,
-            destination: destination.endpoint,
-            enableVersioning: true,
-            versionsToKeep: 2,
-          })
-        );
-        const contentOnly = source.contentOnly || destination.contentOnly;
-        const good: Array<{ run: HistoryEntry; tree: ManifestEntry[] }> = [];
-        for (const version of [1, 2]) {
-          await source.write(version);
-          const tree = await source.tree();
-          good.push({ run: await runOk(lb, config.id), tree });
-        }
-        const names = good.map(({ run }) => versionNameOf(run)).sort();
-        expect(await destination.versions()).toEqual(names);
-        const before = await destination.tree();
+  test(
+    'keep=2: three empty runs fail and both good versions survive (all targets)',
+    async () => {
+      await inBatches(
+        versioned,
+        ([label]) => label,
+        async ([label, places]) => {
+          const { source, destination } = places();
+          const slug = label.replace(/[^a-z0-9]+/gi, '-');
+          const config = await lb.createBackup(
+            safetyBackup({
+              name: `empty-ver-${slug}-${id}`,
+              source: source.endpoint,
+              destination: destination.endpoint,
+              enableVersioning: true,
+              versionsToKeep: 2,
+            })
+          );
+          const contentOnly = source.contentOnly || destination.contentOnly;
+          const good: Array<{ run: HistoryEntry; tree: ManifestEntry[] }> = [];
+          for (const version of [1, 2]) {
+            await source.write(version);
+            const tree = await source.tree();
+            good.push({ run: await runOk(lb, config.id), tree });
+          }
+          const names = good.map(({ run }) => versionNameOf(run)).sort();
+          expect(await destination.versions()).toEqual(names);
+          const before = await destination.tree();
 
-        await source.clear();
-        for (let i = 0; i < 3; i += 1) await expectEmptyFailure(await runAny(lb, config.id));
+          await source.clear();
+          for (let i = 0; i < 3; i += 1) await expectEmptyFailure(await runAny(lb, config.id));
 
-        expect(await destination.versions()).toEqual(names);
-        compareManifests(before, await destination.tree(), `${label}: destination after empty runs`);
-        for (const [index, { run, tree }] of good.entries()) {
-          expect((await lb.getHistory(run.id)).artifactRemoved ?? false).toBe(false);
-          await source.restore(run, tree, `${label}: restore of good version ${index + 1}`, contentOnly);
+          expect(await destination.versions()).toEqual(names);
+          compareManifests(before, await destination.tree(), `${label}: destination after empty runs`);
+          for (const [index, { run, tree }] of good.entries()) {
+            expect((await lb.getHistory(run.id)).artifactRemoved ?? false).toBe(false);
+            await source.restore(run, tree, `${label}: restore of good version ${index + 1}`, contentOnly);
+          }
         }
-      },
-      TIMEOUT
-    );
-  }
+      );
+    },
+    TIMEOUT * 2
+  );
 
   const mirrors: Array<[string, () => { source: Place; destination: Place }]> = [
     [
@@ -282,38 +309,42 @@ describe('150 empty source guard', () => {
     ],
   ];
 
-  for (const [label, places] of mirrors) {
-    test(
-      `deleteExtraneous, ${label}: the mirror is not wiped, and the next real run works`,
-      async () => {
-        const { source, destination } = places();
-        await source.write(1);
-        const tree = await source.tree();
-        const config = await lb.createBackup(
-          safetyBackup({
-            name: `empty-mir-${label.replace(/[^a-z0-9]+/gi, '-')}-${id}`,
-            source: source.endpoint,
-            destination: destination.endpoint,
-            deleteExtraneous: true,
-          })
-        );
-        const good = await runOk(lb, config.id);
-        const before = await destination.tree();
+  test(
+    'deleteExtraneous: the mirror is not wiped and the next real run works (all targets)',
+    async () => {
+      await inBatches(
+        mirrors,
+        ([label]) => label,
+        async ([label, places]) => {
+          const { source, destination } = places();
+          await source.write(1);
+          const tree = await source.tree();
+          const config = await lb.createBackup(
+            safetyBackup({
+              name: `empty-mir-${label.replace(/[^a-z0-9]+/gi, '-')}-${id}`,
+              source: source.endpoint,
+              destination: destination.endpoint,
+              deleteExtraneous: true,
+            })
+          );
+          const good = await runOk(lb, config.id);
+          const before = await destination.tree();
 
-        await source.clear();
-        await expectEmptyFailure(await runAny(lb, config.id));
-        compareManifests(before, await destination.tree(), `${label}: mirror after an empty run`);
-        await source.restore(good, tree, `${label}: restore of the mirror`, false);
+          await source.clear();
+          await expectEmptyFailure(await runAny(lb, config.id));
+          compareManifests(before, await destination.tree(), `${label}: mirror after an empty run`);
+          await source.restore(good, tree, `${label}: restore of the mirror`, false);
 
-        // The disk is back: the failed run left no block behind.
-        await source.write(2);
-        await runOk(lb, config.id);
-        const files = (await destination.tree()).filter((entry) => entry.type === 'file');
-        expect(files.map((entry) => entry.path)).toContain('only-in-v2.txt');
-      },
-      TIMEOUT
-    );
-  }
+          // The disk is back: the failed run left no block behind.
+          await source.write(2);
+          await runOk(lb, config.id);
+          const files = (await destination.tree()).filter((entry) => entry.type === 'file');
+          expect(files.map((entry) => entry.path)).toContain('only-in-v2.txt');
+        }
+      );
+    },
+    TIMEOUT * 2
+  );
 
   test(
     'an emptied Docker volume fails and its archives still restore',

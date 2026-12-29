@@ -38,8 +38,11 @@ beforeAll(async () => {
   await lb.bootstrap();
 });
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+async function waitForNextSecond(): Promise<void> {
+  const current = Math.floor(Date.now() / 1000);
+  while (Math.floor(Date.now() / 1000) === current) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
 }
 
 describe('13 age-based file retention', () => {
@@ -70,8 +73,8 @@ describe('13 age-based file retention', () => {
       await backdateMtime(SERVICES.lb, artifactA, 3);
 
       // Run 2: artifact B. minKeep=2 keeps A despite its age.
-      // (Archive names are per-second; wait so B cannot overwrite A.)
-      await sleep(1_200);
+      // (Archive names are per-second; wait for the next second so B cannot overwrite A.)
+      await waitForNextSecond();
       const runB = await lb.runBackupToCompletion(config.id, { timeoutMs: RUN_TIMEOUT_MS });
       expect(runB.status).toBe('success');
       const artifactB = artifactPathOf(runB);
@@ -82,7 +85,7 @@ describe('13 age-based file retention', () => {
 
       // Age B too, then run 3: A is now beyond minKeep and too old.
       await backdateMtime(SERVICES.lb, artifactB, 2);
-      await sleep(1_200);
+      await waitForNextSecond();
       const runC = await lb.runBackupToCompletion(config.id, { timeoutMs: RUN_TIMEOUT_MS });
       expect(runC.status).toBe('success');
       const artifactC = artifactPathOf(runC);

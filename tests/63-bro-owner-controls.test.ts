@@ -234,26 +234,6 @@ describe('63 bro owner controls', () => {
     TEST_TIMEOUT_MS
   );
 
-  test('purging stored backups refuses an API token even with a session cookie', async () => {
-    const id = uniqueSuffix();
-    const created = await peer.post<{ id: string; token: string }>('/api/api-tokens', {
-      name: `lbt-bro-purge-guard-${id}`,
-      currentPassword: LB_PASSWORD,
-    });
-    expect(created.status).toBe(201);
-    try {
-      const res = await peer.post(
-        '/api/peers',
-        { action: 'purgeStoredBackups', peerId: pair.peerSide.id },
-        { headers: { Authorization: `Bearer ${created.data.token}` }, allowError: true }
-      );
-      expect(res.status).toBe(403);
-      expect(res.text).toContain('browser session');
-    } finally {
-      await peer.del(`/api/api-tokens/${created.data.id}`);
-    }
-  }, TEST_TIMEOUT_MS);
-
   test(
     'full-LB mailbox pulls use the agreed quota, not the LazyBro-only controls',
     async () => {

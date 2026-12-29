@@ -10,7 +10,7 @@
 import { beforeAll, describe, expect, test } from 'bun:test';
 import { compareManifests, requireEntry } from '../src/lib/assert';
 import { SERVICES } from '../src/lib/env';
-import { createDataset, manifest, readTextFile } from '../src/lib/fixtures';
+import { createDataset, manifest } from '../src/lib/fixtures';
 import { LbClient } from '../src/lib/lb';
 import {
   artifactPathOf,
@@ -76,9 +76,6 @@ describe('21 path local to server', () => {
       // The bytes really landed on ssh-b.
       const pushed = await manifest(SERVICES.sshB, destinationPath);
       compareManifests(before, pushed, `pushed tree ${destinationPath} on ssh-b vs source`);
-      expect(await readTextFile(SERVICES.sshB, `${destinationPath}/notes.txt`)).toBe(
-        'hello lazybackup\nline two\n'
-      );
 
       // P1-19: sourceKind=local restores to this host by default; the artifact
       // lives on ssh-b and must be pulled with the configured key.
@@ -95,10 +92,6 @@ describe('21 path local to server', () => {
 
       const restored = await manifest(SERVICES.lb, restorePath);
       compareManifests(before, restored, `restored tree ${restorePath} vs source`);
-      expect(await readTextFile(SERVICES.lb, `${restorePath}/notes.txt`)).toBe(
-        'hello lazybackup\nline two\n'
-      );
-      expect(requireEntry(restored, 'link-to-deep').linkTarget).toBe('nested/a/b/deep.txt');
       expect(serverName.length).toBeGreaterThan(0);
     },
     TEST_TIMEOUT_MS

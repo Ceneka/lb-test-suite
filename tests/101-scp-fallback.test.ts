@@ -9,7 +9,7 @@
  *     user …" and the run fails with the remote error;
  *   - a folder with no regular files keeps its links and empty folders.
  */
-import { beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { SERVICES, SSH, execInService, shQuote, testSshPrivateKey } from '../src/lib/env';
 import { createDataset, manifest, type ManifestEntry } from '../src/lib/fixtures';
 import { LbClient, type HistoryEntry } from '../src/lib/lb';
@@ -28,6 +28,9 @@ type ValidateResult = {
 
 let lb: LbClient;
 let keyId: string;
+const configIds: string[] = [];
+const serverIds: string[] = [];
+const cleanupPaths: Array<{ service: string; path: string }> = [];
 
 async function sleep(ms: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
@@ -64,6 +67,7 @@ async function createNoRsyncServer(username: string, label: string) {
   // The whole point of this host: no rsync, so backups use a tar stream over SSH.
   expect(tested.rsyncAvailable).toBe(false);
   expect(tested.scpAvailable).toBe(true);
+  serverIds.push(server.id);
   return { serverId: server.id, serverName };
 }
 
@@ -91,6 +95,21 @@ beforeAll(async () => {
   keyId = key.id;
 });
 
+afterAll(async () => {
+  for (const configId of configIds) {
+    await lb.del(`/api/backups/${configId}`, { allowError: true }).catch(() => undefined);
+  }
+  for (const serverId of serverIds) {
+    await lb.del(`/api/servers/${serverId}`, { allowError: true }).catch(() => undefined);
+  }
+  if (keyId) await lb.del(`/api/ssh-keys/${keyId}`, { allowError: true }).catch(() => undefined);
+  for (const entry of cleanupPaths) {
+    await execInService(entry.service, `rm -rf ${shQuote(entry.path)}`, {
+      allowFailure: true,
+    }).catch(() => undefined);
+  }
+}, TEST_TIMEOUT_MS);
+
 describe('101 source without rsync', () => {
   test(
     'pulls every regular file byte-for-byte when rsync is missing on the source',
@@ -98,6 +117,8 @@ describe('101 source without rsync', () => {
       const id = uniqueSuffix();
       const sourcePath = `/data/scp-src-${id}`;
       const destinationPath = `/backups/scp-dst-${id}`;
+      cleanupPaths.push({ service: SERVICES.sshNoRsync, path: sourcePath });
+      cleanupPaths.push({ service: SERVICES.lb, path: destinationPath });
       await createDataset(SERVICES.sshNoRsync, sourcePath);
       const before = regularFiles(await manifest(SERVICES.sshNoRsync, sourcePath));
       expect(before.length).toBeGreaterThanOrEqual(10);
@@ -113,6 +134,7 @@ describe('101 source without rsync', () => {
           destinationPath,
         })
       );
+      configIds.push(config.id);
 
       const validation = await validate(config.id);
       expect(sourcePathCheck(validation)).toMatchObject({
@@ -137,6 +159,9 @@ describe('101 source without rsync', () => {
     async () => {
       const id = uniqueSuffix();
       const sourcePath = `/data/scp-locked-${id}`;
+      const destinationPath = `/backups/scp-locked-${id}`;
+      cleanupPaths.push({ service: SERVICES.sshNoRsync, path: sourcePath });
+      cleanupPaths.push({ service: SERVICES.lb, path: destinationPath });
       await createDataset(SERVICES.sshNoRsync, sourcePath);
       // Root-owned and 0700: the `lbt` user can see it exists but not enter it,
       // like a server entry whose SSH user differs from the folder's owner.
@@ -150,9 +175,10 @@ describe('101 source without rsync', () => {
           serverId,
           sourcePath,
           destinationKind: 'local',
-          destinationPath: `/backups/scp-locked-${id}`,
+          destinationPath,
         })
       );
+      configIds.push(config.id);
 
       const validation = await validate(config.id);
       const check = sourcePathCheck(validation);
@@ -178,6 +204,9 @@ describe('101 source without rsync', () => {
     async () => {
       const id = uniqueSuffix();
       const sourcePath = `/data/scp-links-${id}`;
+      const destinationPath = `/backups/scp-links-${id}`;
+      cleanupPaths.push({ service: SERVICES.sshNoRsync, path: sourcePath });
+      cleanupPaths.push({ service: SERVICES.lb, path: destinationPath });
       await execInService(
         SERVICES.sshNoRsync,
         `set -eu; mkdir -p ${shQuote(`${sourcePath}/empty`)}; ln -s empty ${shQuote(`${sourcePath}/link`)}`
@@ -191,13 +220,14 @@ describe('101 source without rsync', () => {
           serverId,
           sourcePath,
           destinationKind: 'local',
-          destinationPath: `/backups/scp-links-${id}`,
+          destinationPath,
         })
       );
+      configIds.push(config.id);
 
       const run = await runToFinished(config.id);
       expect(run.status, `${run.errorMessage ?? ''}\n${run.logOutput ?? ''}`).toBe('success');
-      expect(await treeManifest(SERVICES.lb, `/backups/scp-links-${id}`)).toEqual(
+      expect(await treeManifest(SERVICES.lb, destinationPath)).toEqual(
         await treeManifest(SERVICES.sshNoRsync, sourcePath)
       );
     },

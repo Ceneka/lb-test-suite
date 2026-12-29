@@ -152,7 +152,7 @@ describe('54 git mirror (dedup)', () => {
       keyIds.push(keyId);
 
       // scp-like form (`root@host:/path`) — one of the two shapes accepted by
-      // src/lib/git/mirror.ts. A second row checks the ssh:// form below.
+      // src/lib/git/mirror.ts; the ssh:// form is covered in 50.
       const repo = await lb.post<{ id: string; url: string }>('/api/git-repos', {
         name: `g5-git-repo-${id}`,
         url: `root@ssh-a:${bare}`,
@@ -161,24 +161,11 @@ describe('54 git mirror (dedup)', () => {
       expect(repo.status).toBe(201);
       repoIds.push(repo.data.id);
 
-      const sshUrlRepo = await lb.post<{ id: string }>('/api/git-repos', {
-        name: `g5-git-repo-ssh-${id}`,
-        url: `ssh://root@ssh-a:22${bare}`,
-        sshKeyId: keyId,
-      });
-      expect(sshUrlRepo.status).toBe(201);
-      repoIds.push(sshUrlRepo.data.id);
-
       const connection = await lb.get<{ success: boolean; refCount: number; message: string }>(
         `/api/git-repos/${repo.data.id}/test`
       );
       expect(connection.data.success).toBe(true);
       expect(connection.data.refCount).toBe(2); // ls-remote --heads: main + feature
-      const connectionSsh = await lb.get<{ success: boolean; refCount: number }>(
-        `/api/git-repos/${sshUrlRepo.data.id}/test`
-      );
-      expect(connectionSsh.data.success).toBe(true);
-      expect(connectionSsh.data.refCount).toBe(2);
 
       const destination = `/backups/git-${id}`;
       const config = await lb.createBackup(

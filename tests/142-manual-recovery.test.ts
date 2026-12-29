@@ -27,6 +27,7 @@ import { LbClient } from '../src/lib/lb';
 import {
   RECOVERY_SERVICES,
   recreateService,
+  removeProjectVolume,
   serviceClient,
   sleep,
   waitForServiceHealth,
@@ -177,9 +178,11 @@ describe('142 manual recovery from a downloaded instance archive', () => {
         await fs.access(path.join(bundle, 'ssh-keys.json'));
 
         // --- Replace the database of a fresh instance ---------------------
-        await compose(['stop', SERVICES.lbDr]);
-        await recreateService(SERVICES.lbDr, [RECOVERY_SERVICES.dataVolume], { waitHttp: false });
-        await compose(['stop', SERVICES.lbDr]);
+        // Recreate the container and an empty data volume without booting it,
+        // then copy in the unpacked database before the first start.
+        await compose(['rm', '-sf', SERVICES.lbDr], { allowFailure: true });
+        await removeProjectVolume(RECOVERY_SERVICES.dataVolume);
+        await compose(['up', '--no-start', SERVICES.lbDr]);
 
         // Stop LazyBackup, put the unpacked database in its data volume and
         // start again. age_keys/ssh_keys live inside data.db; age-vault.json

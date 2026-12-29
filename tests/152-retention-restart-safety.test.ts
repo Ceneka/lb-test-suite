@@ -4,8 +4,9 @@
  * SIGKILL in the middle of runs, undelivered alerts and damaged chunk stores.
  *
  * Runs on its own instance (`lb-rel-safety`) because it is killed on the way.
- * The alert resend needs the first pass of the alert checker (5 minutes after
- * the boot), so the kill happens first and the other scenarios use that wait.
+ * The ~5 minute alert resend test is gated behind `LBT_SCHEDULED_CHECKS=1`
+ * (like scenario 135); by default we check the alert stayed in `alert_outbox`
+ * across the restart.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import {
@@ -55,6 +56,7 @@ import { uniqueSuffix } from '../src/lib/local-semantics';
 import { mcRun } from '../src/lib/s3';
 import { treeManifest } from '../src/lib/server-paths';
 
+const ENABLED = process.env.LBT_SCHEDULED_CHECKS === '1';
 const LB = REL.safety;
 const TIMEOUT = 300_000;
 const INTERRUPTED = 'Interrupted: LazyBackup restarted while this run was in progress.';
@@ -231,7 +233,9 @@ describe('152 retention, restarts and damaged stores', () => {
       await killRelInstance(LB);
       lb = await startRelInstance(LB);
       await lb.login(LB_PASSWORD);
-      // The endpoint works again: the stored alert is due at the next check.
+      // The stored alert survived the restart; the endpoint works again, so it
+      // is due at the next check.
+      expect(await sqlite('SELECT id FROM alert_outbox WHERE attempts > 0')).toContain(undelivered);
       await sqlite('UPDATE alert_outbox SET next_attempt_at = 0');
 
       // Scheduled: exactly one automatic retry, no alert.
@@ -609,8 +613,11 @@ echo new > ${source}/readme.txt`
   );
 
   test(
-    'the alert that could not be sent arrives exactly once when the endpoint is back',
+    ENABLED
+      ? 'the alert that could not be sent arrives exactly once when the endpoint is back'
+      : 'skipped without LBT_SCHEDULED_CHECKS=1 (5-minute alert resend)',
     async () => {
+      if (!ENABLED) return;
       await waitFor(async () => (await alertsForRun(undelivered)).length > 0, {
         timeoutMs: 400_000,
         intervalMs: 2_000,

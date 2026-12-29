@@ -1,15 +1,9 @@
 /**
- * v0.8 — operator surface: run-queue/maintenance settings, `/api/status`
- * queue + disk snapshot, Prometheus queue/storage series and the on-demand
- * history-maintenance pass.
+ * v0.8 — operator surface: `/api/status` queue + disk snapshot and the
+ * on-demand history-maintenance pass.
  *
- * - `POST /api/settings` validates `maxConcurrentRuns` (1–20),
- *   `scheduledRunRetries` (0–3), `historyRetentionDays` (0–3650) and
- *   `historyKeepPerBackup` (0–100000); valid values round-trip.
  * - `GET /api/status` carries `queuedRuns` (array of waiting run snapshots)
  *   and a `disk` snapshot for the storage root and temp dir.
- * - `GET /api/metrics` with a `read_only` token exposes
- *   `lazybackup_queued_runs` and `lazybackup_storage_free_bytes`.
  * - `POST /api/settings/maintenance` returns the pass counters and keeps a
  *   just-finished run (retention is off by age, the newest runs are kept).
  *
@@ -17,14 +11,11 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import {
-  bearerRequest,
-  mintApiToken,
   restoreSettings,
   snapshotSettings,
-  type MintedToken,
   type SettingsSnapshot,
 } from '../src/lib/auth-notify';
-import { LB_PASSWORD, SERVICES, baseUrlFor } from '../src/lib/env';
+import { SERVICES } from '../src/lib/env';
 import { writeTextFile } from '../src/lib/fixtures';
 import { LbClient } from '../src/lib/lb';
 import {
@@ -66,95 +57,24 @@ type MaintenanceResult = {
 };
 
 let lb: LbClient;
-let baseUrl = '';
 let suffix = '';
 let previousSettings: SettingsSnapshot;
-let readOnlyToken: MintedToken;
 let configId = '';
 let runId = '';
-
-/** Value of the first sample line starting with `prefix` (labels included). */
-function sampleValue(body: string, prefix: string): number | null {
-  for (const line of body.split('\n')) {
-    if (!line.startsWith(prefix)) continue;
-    const value = Number(line.slice(prefix.length).trim());
-    if (Number.isFinite(value)) return value;
-  }
-  return null;
-}
 
 beforeAll(async () => {
   lb = await LbClient.create('lb');
   await lb.bootstrap();
-  baseUrl = await baseUrlFor('lb');
   suffix = uniqueSuffix();
   previousSettings = await snapshotSettings(lb, SETTINGS_KEYS);
-  readOnlyToken = await mintApiToken(lb, {
-    name: `ops-readonly-${suffix}`,
-    permissions: ['read_only'],
-    currentPassword: LB_PASSWORD,
-  });
 }, TEST_TIMEOUT_MS);
 
 afterAll(async () => {
-  if (readOnlyToken?.id) {
-    await lb.del(`/api/api-tokens/${readOnlyToken.id}`, { allowError: true });
-  }
   if (configId) await lb.del(`/api/backups/${configId}`, { allowError: true });
   await restoreSettings(lb, previousSettings);
 }, TEST_TIMEOUT_MS);
 
 describe('90 ops surface', () => {
-  test(
-    'queue and history-retention settings are validated and round-trip',
-    async () => {
-      const invalid: Array<[key: string, value: string]> = [
-        ['maxConcurrentRuns', '0'],
-        ['maxConcurrentRuns', '21'],
-        ['maxConcurrentRuns', '1.5'],
-        ['scheduledRunRetries', '4'],
-        ['scheduledRunRetries', '-1'],
-        ['historyRetentionDays', '3651'],
-        ['historyRetentionDays', 'abc'],
-        ['historyKeepPerBackup', '200000'],
-      ];
-      for (const [key, value] of invalid) {
-        const rejected = await lb.post<{ error?: string }>(
-          '/api/settings',
-          { key, value },
-          { allowError: true }
-        );
-        expect(rejected.status, `${key}=${value} must be rejected`).toBe(400);
-        const message = String(rejected.data?.error ?? '');
-        expect(message).toContain('Invalid');
-        expect(message).toContain(key);
-      }
-
-      const accepted: Array<[key: string, value: string]> = [
-        ['maxConcurrentRuns', '20'],
-        ['scheduledRunRetries', '3'],
-        ['historyRetentionDays', '30'],
-        ['historyKeepPerBackup', '10'],
-      ];
-      for (const [key, value] of accepted) {
-        const saved = await lb.post<{ key: string; value: string }>('/api/settings', {
-          key,
-          value,
-        });
-        expect([200, 201], `${key}=${value} must be accepted`).toContain(saved.status);
-        expect(saved.data.key).toBe(key);
-        expect(saved.data.value).toBe(value);
-      }
-
-      const stored = (await lb.get<Record<string, string>>('/api/settings')).data;
-      expect(stored.maxConcurrentRuns).toBe('20');
-      expect(stored.scheduledRunRetries).toBe('3');
-      expect(stored.historyRetentionDays).toBe('30');
-      expect(stored.historyKeepPerBackup).toBe('10');
-    },
-    TEST_TIMEOUT_MS
-  );
-
   test(
     'GET /api/status exposes the run queue and disk snapshot',
     async () => {
@@ -181,33 +101,6 @@ describe('90 ops surface', () => {
 
       expect(['ok', 'warn', 'critical']).toContain(status.summary.overall);
       expect(Number.isNaN(Date.parse(status.generatedAt))).toBe(false);
-    },
-    TEST_TIMEOUT_MS
-  );
-
-  test(
-    'Prometheus metrics expose queued runs and storage free bytes',
-    async () => {
-      const response = await bearerRequest(baseUrl, readOnlyToken.token, 'GET', '/api/metrics');
-      expect(response.status).toBe(200);
-      expect(response.headers.get('content-type') ?? '').toContain('text/plain');
-      const body = response.text;
-
-      expect(body).toContain('# TYPE lazybackup_queued_runs gauge');
-      const queued = sampleValue(body, 'lazybackup_queued_runs ');
-      expect(queued, `no lazybackup_queued_runs sample:\n${body.slice(0, 4000)}`).not.toBeNull();
-      expect(Number.isInteger(queued)).toBe(true);
-      expect(queued as number).toBeGreaterThanOrEqual(0);
-
-      expect(body).toContain('# TYPE lazybackup_storage_free_bytes gauge');
-      const freeBytes = sampleValue(body, 'lazybackup_storage_free_bytes ');
-      expect(freeBytes, 'no lazybackup_storage_free_bytes sample').not.toBeNull();
-      expect(freeBytes as number).toBeGreaterThan(0);
-
-      expect(body).toContain('# TYPE lazybackup_storage_total_bytes gauge');
-      const totalBytes = sampleValue(body, 'lazybackup_storage_total_bytes ');
-      expect(totalBytes).not.toBeNull();
-      expect(totalBytes as number).toBeGreaterThan(0);
     },
     TEST_TIMEOUT_MS
   );

@@ -13,15 +13,15 @@
  *
  * It also proves the non-local guards: a Bro peer destination without a
  * passphrase is rejected at create time (400), and since v0.8 the same
- * save-time rule covers server and S3 destinations (A5). Instance archives
- * are downloadable from History even though they are not restorable through
- * the pipeline (B2 fixed).
+ * save-time rule covers server and S3 destinations (A5): 400 with the exact
+ * message without a passphrase, 201 with one. Instance archives are refused
+ * by the History restore API.
  */
 import { Database } from 'bun:sqlite';
 import { beforeAll, describe, expect, test } from 'bun:test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { LB_PASSWORD, SERVICES, copyFromService } from '../src/lib/env';
+import { LB_PASSWORD, MINIO, SERVICES, copyFromService } from '../src/lib/env';
 import { pathExists } from '../src/lib/fixtures';
 import {
   ageDecryptFile,
@@ -48,8 +48,9 @@ function instanceBackupInput(options: {
   name: string;
   destinationPath: string;
   passphrase?: string | null;
-  destinationKind?: 'local' | 'server' | 'peer';
+  destinationKind?: 'local' | 'server' | 's3' | 'peer';
   destinationServerId?: string | null;
+  destinationS3ProfileId?: string | null;
   destinationPeerId?: string | null;
 }) {
   return {
@@ -60,6 +61,7 @@ function instanceBackupInput(options: {
     destinationKind: options.destinationKind ?? 'local',
     destinationPath: options.destinationPath,
     destinationServerId: options.destinationServerId ?? null,
+    destinationS3ProfileId: options.destinationS3ProfileId ?? null,
     destinationPeerId: options.destinationPeerId ?? null,
     instanceBackupPassphrase: options.passphrase ?? null,
     schedule: '0 3 * * *',
@@ -111,9 +113,7 @@ describe('52 instance meta-backup', () => {
       expect(run.logOutput ?? '').not.toContain('Snapshot: WAL copy');
 
       await withTempDir('lbt-instance', async (dir) => {
-        // History download now serves instance archives too (see the last
-        // test); this copy from the backup volume verifies the landed file
-        // independently of the API.
+        // Copy the landed archive from the backup volume independently of the API.
         const downloaded = path.join(dir, 'instance.tar.gz.age');
         await copyFromService(SERVICES.lb, artifactPath, downloaded);
         const bytes = new Uint8Array(await fs.readFile(downloaded));
@@ -205,6 +205,24 @@ describe('52 instance meta-backup', () => {
     'non-local destinations cannot produce an unwrapped instance archive',
     async () => {
       const id = uniqueId('instguard');
+      const passphraseRequired =
+        'Instance backups require an archive passphrase unless the destination is local and under BACKUP_STORAGE_PATH';
+      type ValidationBody = {
+        error?: string;
+        details?: Array<{ message?: string; path?: Array<string | number> }>;
+      };
+      const expectPassphraseRejection = (
+        res: { status: number; data: ValidationBody; text: string },
+        label: string
+      ) => {
+        expect(res.status, label).toBe(400);
+        expect(res.data.error, label).toBe('Validation error');
+        const issue = res.data.details?.find((d) =>
+          (d.path ?? []).includes('instanceBackupPassphrase')
+        );
+        expect(issue, `${label}: ${res.text}`).toBeDefined();
+        expect(issue!.message, label).toBe(passphraseRequired);
+      };
 
       // Bro destinations reject a missing passphrase in the request schema.
       const peerRejected = await lb.post(
@@ -234,7 +252,7 @@ describe('52 instance meta-backup', () => {
       const test = await lb.testServer(server.id);
       expect(test.success).toBe(true);
 
-      const create = await lb.post(
+      const create = await lb.post<ValidationBody>(
         '/api/backups',
         instanceBackupInput({
           name: `g5-instance-nopass-${id}`,
@@ -244,34 +262,56 @@ describe('52 instance meta-backup', () => {
         }),
         { allowError: true }
       );
-      expect(create.status).toBe(400);
-      expect(JSON.stringify(create.data).toLowerCase()).toContain('passphrase');
-      expect(JSON.stringify(create.data)).toContain(
-        'Instance backups require an archive passphrase'
+      expectPassphraseRejection(
+        { status: create.status, data: create.data, text: create.text },
+        'server without passphrase'
       );
-    },
-    TEST_TIMEOUT_MS
-  );
+      const createWithPassphrase = await lb.post<{ id: string }>('/api/backups', instanceBackupInput({
+        name: `g5-instance-pass-${id}`,
+        destinationPath: `/data/instance-pass-${id}`,
+        destinationKind: 'server',
+        destinationServerId: server.id,
+        passphrase: `lbt-inst-server-passphrase-${id}`,
+      }));
+      expect(createWithPassphrase.status).toBe(201);
+      await lb.del(`/api/backups/${createWithPassphrase.data.id}`, { allowError: true });
 
-  test(
-    'instance meta-backup artifacts can be downloaded from History (B2 fixed)',
-    async () => {
-      const id = uniqueId('instdl');
-      const config = await lb.createBackup(
+      // S3 destinations follow the same rule and accept a passphrase.
+      const profile = await lb.createS3Profile({
+        name: `g5-instguard-s3-${id}`,
+        endpoint: MINIO.endpoint,
+        region: MINIO.region,
+        bucket: MINIO.destinationBucket,
+        accessKeyId: MINIO.accessKeyId,
+        secretAccessKey: MINIO.secretAccessKey,
+        forcePathStyle: true,
+      });
+      expect((await lb.testS3Profile(profile.id)).success).toBe(true);
+
+      const s3Rejected = await lb.post<ValidationBody>(
+        '/api/backups',
         instanceBackupInput({
-          name: `g5-instance-download-${id}`,
-          destinationPath: `/backups/instance-dl-${id}`,
-          passphrase: `lbt-inst-dl-passphrase-${id}`,
-        })
+          name: `g5-instance-s3-nopass-${id}`,
+          destinationPath: `g5-instance-s3-${id}`,
+          destinationKind: 's3',
+          destinationS3ProfileId: profile.id,
+        }),
+        { allowError: true }
       );
-      const run = await lb.runBackupToCompletion(config.id, { timeoutMs: RUN_TIMEOUT_MS });
-      const download = await lb.download(run.id);
-      expect(download.bytes.byteLength).toBeGreaterThan(0);
-      expect(download.filename ?? '').toMatch(/\.tar\.gz\.age$/);
-      // The bytes are the passphrase-wrapped archive, not an error page.
-      expect(new TextDecoder().decode(download.bytes.slice(0, 21))).toBe(
-        'age-encryption.org/v1'
+      expectPassphraseRejection(
+        { status: s3Rejected.status, data: s3Rejected.data, text: s3Rejected.text },
+        's3 without passphrase'
       );
+      const s3WithPassphrase = await lb.post<{ id: string }>('/api/backups', instanceBackupInput({
+        name: `g5-instance-s3-pass-${id}`,
+        destinationPath: `g5-instance-s3-${id}`,
+        destinationKind: 's3',
+        destinationS3ProfileId: profile.id,
+        passphrase: `lbt-inst-s3-passphrase-${id}`,
+      }));
+      expect(s3WithPassphrase.status).toBe(201);
+      await lb.del(`/api/backups/${s3WithPassphrase.data.id}`, { allowError: true });
+      await lb.del(`/api/s3-profiles/${profile.id}`, { allowError: true });
     },
     TEST_TIMEOUT_MS
   );

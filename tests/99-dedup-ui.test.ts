@@ -9,9 +9,9 @@
  * 2. Edit via UI: a path backup created through the API with dedup off (and
  *    deleteExtraneous on) is opened at `/backups/<id>/edit`, dedup is checked
  *    and saved; the API then returns `enableDedup: true` and
- *    `deleteExtraneous: false`.
- * 3. Backup detail shows "Storage: Deduplicated (chunks)".
- * 4. History detail of a real waiting dedup Bro run (LazyBro stopped) shows
+ *    `deleteExtraneous: false`, and the detail page shows
+ *    "Storage: Deduplicated (chunks)".
+ * 3. History detail of a real waiting dedup Bro run (LazyBro stopped) shows
  *    "N of M files delivered" with M >= 3, then after LazyBro syncs and the
  *    page reloads it shows "Stored on <friend>'s LazyBro.".
  */
@@ -30,7 +30,7 @@ import {
   uniqueSuffix,
   type PeerInfo,
 } from '../src/lib/bro';
-import { localPathDedupInput, type DedupHistoryEntry } from '../src/lib/dedup';
+import type { DedupHistoryEntry } from '../src/lib/dedup';
 import { RUN_TIMEOUT_MS, localPathBackupInput } from '../src/lib/local-semantics';
 import {
   ensureLazyBroStarted,
@@ -210,6 +210,7 @@ describe('99 dedup UI', () => {
           }),
           save.click(),
         ]);
+        expect(await detailFieldValue(page, 'Storage')).toBe('Deduplicated (chunks)');
       });
 
       const after = await getBackup(created.id);
@@ -217,29 +218,6 @@ describe('99 dedup UI', () => {
       expect(after.deleteExtraneous).toBe(false);
       expect(after.sourcePath).toBe(source);
       expect(after.destinationPath).toBe(destination);
-    },
-    TEST_TIMEOUT_MS
-  );
-
-  test(
-    'backup detail shows Storage: Deduplicated (chunks)',
-    async () => {
-      const id = uniqueSuffix();
-      const config = await lb.createBackup(
-        localPathDedupInput({
-          name: `ui-dedup-detail-${id}`,
-          sourcePath: `/data/ui-dedup-detail-src-${id}`,
-          destinationPath: `/backups/ui-dedup-detail-dest-${id}`,
-        })
-      );
-      createdConfigs.push(config.id);
-
-      await withLoggedInPage(browser, 'backup-detail', async (page) => {
-        await page.goto(`${LB_BROWSER_URL}/backups/${config.id}`, {
-          waitUntil: 'domcontentloaded',
-        });
-        expect(await detailFieldValue(page, 'Storage')).toBe('Deduplicated (chunks)');
-      });
     },
     TEST_TIMEOUT_MS
   );

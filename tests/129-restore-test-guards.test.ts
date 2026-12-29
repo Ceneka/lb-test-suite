@@ -1,17 +1,13 @@
 /**
- * 129 — restore-test guards and unavailable outcomes.
+ * 129 — restore-test guard in a real deployment: no Docker engine.
  *
- * C11. `lazybackup_instance` → 400; `read_only` token → 403 on POST (GET
- *      allowed); Bro Space peer destination → `unavailable`; no Docker on
- *      this host → `unavailable`; neither unavailable outcome sends a failure
- *      webhook. MCP `test_restore` works for a normal token.
+ * C11. No Docker on this host → `unavailable`, no failure webhook, and the
+ *      source database stays intact. Instance/peer/API/MCP guards live in
+ *      the product's restore-test-job.test.ts.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import {
-  bearerRequest,
   clearWebhookRequests,
-  mcpRequest,
-  mintApiToken,
   readWebhookRequests,
   restoreSettings,
   setSettings,
@@ -19,17 +15,9 @@ import {
   snapshotSettings,
   waitForWebhookReceiver,
   webhookUrl,
-  type MintedToken,
   type SettingsSnapshot,
   type WebhookRequest,
 } from '../src/lib/auth-notify';
-import {
-  ensureAgeVault,
-  ensureBroPairing,
-  peerBackupInput,
-  waitForDelivery,
-  type BroPair,
-} from '../src/lib/bro';
 import {
   POSTGRES_CHECKSUM_SQL,
   RUN_TIMEOUT_MS,
@@ -38,14 +26,8 @@ import {
   postgresSeedSql,
   uniqueSuffix,
 } from '../src/lib/docker-db';
-import { LB_PASSWORD, POSTGRES, SERVICES, compose, execInService, shQuote } from '../src/lib/env';
-import { writeTextFile } from '../src/lib/fixtures';
+import { POSTGRES, SERVICES, compose, execInService, shQuote } from '../src/lib/env';
 import { LbClient } from '../src/lib/lb';
-import {
-  instanceBackupInput,
-  localPathBackupInput,
-  RUN_TIMEOUT_MS as LOCAL_RUN_TIMEOUT_MS,
-} from '../src/lib/local-semantics';
 import {
   assertNoRestoreTestLeftovers,
   listLazybackupTmpEntries,
@@ -60,23 +42,9 @@ const WEBHOOK_KEYS = [
   'failureWebhookBody',
 ] as const;
 
-type ToolCallResult = {
-  result?: { content?: Array<{ type: string; text?: string }>; isError?: boolean };
-  error?: { code: number; message: string };
-};
-
 let lb: LbClient;
-let peer: LbClient;
-let pair: BroPair;
 let previousSettings: SettingsSnapshot;
 let hookPath = '';
-let readOnlyToken: MintedToken;
-let plainToken: MintedToken;
-let pathConfigId = '';
-let pathConfigName = '';
-let instanceConfigId = '';
-let peerConfigId = '';
-let peerRunId = '';
 let pgConfigId = '';
 let pgDatabase = '';
 const configIds: string[] = [];
@@ -114,8 +82,6 @@ async function noWebhookFor(verifyId: string): Promise<void> {
 beforeAll(async () => {
   lb = await LbClient.create('lb');
   await lb.bootstrap();
-  peer = await LbClient.create('lb-peer');
-  await peer.bootstrap();
   previousSettings = await snapshotSettings(lb, WEBHOOK_KEYS);
   await waitForWebhookReceiver();
   hookPath = `/rt-guards-${uniqueSuffix()}`;
@@ -129,82 +95,6 @@ beforeAll(async () => {
     }),
     failureWebhookBody: '',
   });
-
-  await ensureAgeVault(lb);
-  pair = await ensureBroPairing(lb, peer);
-
-  const suffix = uniqueSuffix();
-  readOnlyToken = await mintApiToken(lb, {
-    name: `rt-ro-${suffix}`,
-    permissions: ['read_only'],
-    currentPassword: LB_PASSWORD,
-  });
-  plainToken = await mintApiToken(lb, {
-    name: `rt-plain-${suffix}`,
-    permissions: [],
-    currentPassword: LB_PASSWORD,
-  });
-
-  // Path tree backup for guards, read_only and MCP test_restore.
-  const pathSource = `/data/rt-guard-src-${suffix}`;
-  const pathDestination = `/backups/rt-guard-dst-${suffix}`;
-  cleanupDirs.push(
-    { service: SERVICES.lb, path: pathSource },
-    { service: SERVICES.lb, path: pathDestination }
-  );
-  await writeTextFile(SERVICES.lb, `${pathSource}/a.txt`, 'guard a\n');
-  await writeTextFile(SERVICES.lb, `${pathSource}/sub/b.txt`, 'guard b\n');
-  pathConfigName = `rt-guard-${suffix}`;
-  const pathConfig = await lb.createBackup(
-    localPathBackupInput({
-      name: pathConfigName,
-      sourcePath: pathSource,
-      destinationPath: pathDestination,
-    })
-  );
-  pathConfigId = pathConfig.id;
-  configIds.push(pathConfigId);
-  const pathRun = await lb.runBackupToCompletion(pathConfigId, {
-    timeoutMs: LOCAL_RUN_TIMEOUT_MS,
-  });
-  expect(pathRun.status).toBe('success');
-
-  // lazybackup_instance config (rejected with 400 before any run).
-  const instanceDestination = `/backups/rt-guard-inst-${suffix}`;
-  cleanupDirs.push({ service: SERVICES.lb, path: instanceDestination });
-  const instanceConfig = await lb.createBackup(
-    instanceBackupInput({
-      name: `rt-guard-inst-${suffix}`,
-      destinationPath: instanceDestination,
-    })
-  );
-  instanceConfigId = instanceConfig.id;
-  configIds.push(instanceConfigId);
-
-  // Peer destination backup (unavailable restore test).
-  const peerSource = `/data/rt-guard-peer-src-${suffix}`;
-  cleanupDirs.push({ service: SERVICES.lb, path: peerSource });
-  await writeTextFile(SERVICES.lb, `${peerSource}/file.txt`, 'peer guard fixture\n');
-  const peerConfig = await lb.createBackup(
-    peerBackupInput({
-      name: `rt-guard-peer-${suffix}`,
-      sourcePath: peerSource,
-      destinationPath: `rt-guard-peer-${suffix}`,
-      destinationPeerId: pair.lbSide.id,
-    })
-  );
-  peerConfigId = peerConfig.id;
-  configIds.push(peerConfigId);
-  const peerRun = await lb.runBackupToCompletion(peerConfigId, { timeoutMs: RUN_TIMEOUT_MS });
-  expect(peerRun.status).toBe('success');
-  peerRunId = peerRun.id;
-  const delivered = await waitForDelivery({
-    client: lb,
-    peerClient: peer,
-    friendPeerId: pair.peerSide.id,
-    historyId: peerRunId,
-  });
-  expect(delivered.mailboxPending).toBe(false);
 
   // PostgreSQL backup for the "no Docker" unavailable case.
   const pgId = idSuffix();
@@ -243,12 +133,6 @@ afterAll(async () => {
   for (const configId of configIds) {
     await lb.del(`/api/backups/${configId}`, { allowError: true }).catch(() => undefined);
   }
-  if (readOnlyToken?.id) {
-    await lb.del(`/api/api-tokens/${readOnlyToken.id}`, { allowError: true }).catch(() => undefined);
-  }
-  if (plainToken?.id) {
-    await lb.del(`/api/api-tokens/${plainToken.id}`, { allowError: true }).catch(() => undefined);
-  }
   if (pgDatabase) {
     await postgresSql('postgres', `DROP DATABASE IF EXISTS "${pgDatabase}" WITH (FORCE);`).catch(
       () => undefined
@@ -263,101 +147,6 @@ afterAll(async () => {
 }, TEST_TIMEOUT_MS);
 
 describe('129 restore test guards', () => {
-  test(
-    'C11: instance backups are 400; read_only GET 200 / POST 403; MCP test_restore works',
-    async () => {
-      const instanceRes = await lb.post<{ error?: string }>(
-        `/api/backups/${instanceConfigId}/restore-test`,
-        { wait: true },
-        { allowError: true }
-      );
-      expect(instanceRes.status).toBe(400);
-      expect(String(instanceRes.data.error ?? '')).toContain(
-        'not available for LazyBackup instance backups'
-      );
-
-      const summaryRo = await bearerRequest<{ runs: unknown[] }>(
-        lb.baseUrl,
-        readOnlyToken.token,
-        'GET',
-        `/api/backups/${pathConfigId}/restore-test`
-      );
-      expect(summaryRo.status).toBe(200);
-      expect(Array.isArray(summaryRo.data.runs)).toBe(true);
-
-      const postRo = await bearerRequest<{ error?: string }>(
-        lb.baseUrl,
-        readOnlyToken.token,
-        'POST',
-        `/api/backups/${pathConfigId}/restore-test`,
-        { wait: true }
-      );
-      expect(postRo.status).toBe(403);
-      expect(String(postRo.data.error ?? '')).toMatch(/read_only/i);
-
-      // MCP tools/list for read_only hides test_restore / list_backup_files.
-      const roTools = await mcpRequest<{ result?: { tools?: Array<{ name: string }> } }>(
-        lb.baseUrl,
-        readOnlyToken.token,
-        { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }
-      );
-      const roNames = (roTools.json?.result?.tools ?? []).map((tool) => tool.name);
-      expect(roNames).not.toContain('test_restore');
-      expect(roNames).not.toContain('list_backup_files');
-
-      // Normal token can call MCP test_restore.
-      const mcp = await mcpRequest<ToolCallResult>(
-        lb.baseUrl,
-        plainToken.token,
-        {
-          jsonrpc: '2.0',
-          id: 2,
-          method: 'tools/call',
-          params: {
-            name: 'test_restore',
-            arguments: { id: pathConfigId, wait: true },
-          },
-        }
-      );
-      expect(mcp.status).toBe(200);
-      expect(mcp.json?.error).toBeUndefined();
-      expect(mcp.json?.result?.isError).toBeFalsy();
-      const text = mcp.json?.result?.content?.[0]?.text ?? '';
-      const row = JSON.parse(text) as {
-        id: string;
-        kind: string;
-        status: string;
-        triggeredBy: string;
-        result?: { ok?: boolean; status?: string };
-      };
-      expect(row.kind).toBe('restore_test');
-      expect(row.status).toBe('ok');
-      expect(row.triggeredBy).toBe('mcp');
-      expect(row.result?.ok).toBe(true);
-      expect(row.result?.status).toBe('ok');
-    },
-    TEST_TIMEOUT_MS
-  );
-
-  test(
-    'C11: Bro Space peer destination reports unavailable without a webhook',
-    async () => {
-      const baseline = await listLazybackupTmpEntries('lb');
-      const row = await restoreTestAndWait(lb, peerConfigId, { historyId: peerRunId });
-      expect(row.status).toBe('unavailable');
-      const result = row.result!;
-      expect(result.kind).toBe('restore_test');
-      expect(result.ok).toBe(false);
-      expect(result.status).toBe('unavailable');
-      expect(String(result.unavailableReason)).toContain('Bro Space peer destinations');
-      expect(String(row.errorMessage)).toContain('Bro Space peer destinations');
-      expect(row.logOutput ?? '').toContain('Restore test could not run here');
-      await assertNoRestoreTestLeftovers(baseline);
-      await noWebhookFor(row.id);
-    },
-    TEST_TIMEOUT_MS
-  );
-
   test(
     'C11: no Docker available reports unavailable without a webhook; source DB stays intact',
     async () => {

@@ -64,6 +64,20 @@ let keyId = '';
 let profileId = '';
 const volumes: string[] = [];
 
+// Same deterministic 0–30 s jitter as the product's cron ticks (scenario 131).
+function hashConfigId(configId: string): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < configId.length; i += 1) {
+    hash ^= configId.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash >>> 0;
+}
+
+function jitterMs(configId: string): number {
+  return hashConfigId(configId) % 30_001;
+}
+
 function sqliteBackup(extra: Record<string, unknown>): Record<string, unknown> {
   return {
     sourceKind: 'local',
@@ -404,7 +418,6 @@ cd "$(dirname "$(find /tmp/restored -name data.db | head -n1)")"; cp data.db* /a
       const rowsBefore = await historyRows(rel, scheduled.id);
       const versionsBefore = await versionFolders(SERVICES.sshB, versionsPath);
       expect(versionsBefore).toHaveLength(1);
-      const started = Date.now();
 
       // The stored dump is not the recorded one: refused, target untouched.
       await sqliteScript(REL_LB, file, 'DELETE FROM items;');
@@ -423,8 +436,11 @@ cd "$(dirname "$(find /tmp/restored -name data.db | head -n1)")"; cp data.db* /a
       expect(accepted.status, accepted.text.slice(0, 800)).toBe(200);
       expect(await sqliteQuery(REL_LB, file, SQLITE_CHECKSUM_SQL)).toBe(newer);
 
-      // More than one cron minute plus its jitter passes without a run.
-      await sleep(Math.max(0, 100_000 - (Date.now() - started)));
+      // Wait past the next real cron tick plus this config's deterministic
+      // jitter (0–30 s) and a 5 s margin: while paused nothing may run.
+      const nextTick =
+        Math.floor(Date.now() / 60_000) * 60_000 + 60_000 + jitterMs(scheduled.id) + 5_000;
+      await sleep(Math.max(0, nextTick - Date.now()));
       expect(await historyRows(rel, scheduled.id)).toHaveLength(rowsBefore.length);
       expect(await versionFolders(SERVICES.sshB, versionsPath)).toEqual(versionsBefore);
 

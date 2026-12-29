@@ -1,9 +1,10 @@
 /**
- * Pre-backup commands on a local source:
+ * Pre-backup commands on a local source (one config, success then failure):
  * - a command that writes a file into the source runs *before* the copy, so
  *   the file is present in the backup;
- * - a command exiting non-zero aborts the run (status=failed), the destination
- *   is left untouched, and the run log keeps the command output.
+ * - after switching to a command exiting non-zero, the run aborts
+ *   (status=failed), the destination is left untouched, and the run log keeps
+ *   the command output.
  */
 import { beforeAll, describe, expect, test } from 'bun:test';
 import { compareManifests } from '../src/lib/assert';
@@ -29,11 +30,12 @@ beforeAll(async () => {
 
 describe('17 pre-backup commands', () => {
   test(
-    'a successful pre-backup command runs before the copy',
+    'a successful pre-backup command runs before the copy, and a failing one aborts before touching the destination',
     async () => {
       const id = uniqueSuffix();
       const source = `/data/pre-src-${id}`;
       const destination = `/backups/pre-dst-${id}`;
+      const failedDestination = `/backups/pre-fail-dst-${id}`;
       const marker = `${source}/from-pre-backup.txt`;
 
       await createDataset(SERVICES.lb, source);
@@ -69,47 +71,31 @@ describe('17 pre-backup commands', () => {
         await treeManifest(SERVICES.lb, destination),
         `pre-backup destination ${destination} vs source ${source}`
       );
-    },
-    TEST_TIMEOUT_MS
-  );
 
-  test(
-    'a failing pre-backup command aborts before touching the destination',
-    async () => {
-      const id = uniqueSuffix();
-      const source = `/data/pre-fail-src-${id}`;
-      const destination = `/backups/pre-fail-dst-${id}`;
-
-      await createDataset(SERVICES.lb, source);
-
-      const config = await lb.createBackup(
-        localPathBackupInput({
-          name: `pre-fail-${id}`,
-          sourcePath: source,
-          destinationPath: destination,
-          preBackupCommands: `printf 'pre-backup boom\\n' >&2; exit 7`,
-        })
-      );
-
+      // Switch the same config to a failing command and a fresh destination.
+      await lb.put(`/api/backups/${config.id}`, {
+        destinationPath: failedDestination,
+        preBackupCommands: `printf 'pre-backup boom\\n' >&2; exit 7`,
+      });
       const historyId = await lb.runBackup(config.id);
-      const run = await waitForRunOutcome(lb, historyId);
-      expect(run.status).toBe('failed');
+      const failed = await waitForRunOutcome(lb, historyId);
+      expect(failed.status).toBe('failed');
 
-      const errorMessage = typeof run.errorMessage === 'string' ? run.errorMessage : '';
+      const errorMessage = typeof failed.errorMessage === 'string' ? failed.errorMessage : '';
       expect(errorMessage).toContain('Pre-backup command failed (exit 7)');
       expect(errorMessage).toContain('pre-backup boom');
 
-      const log = run.logOutput ?? '';
-      expect(log).toContain('========== Pre-Backup Commands ==========');
-      expect(log).toContain('$ printf');
-      expect(log).toContain('exit code: 7');
-      expect(log).toContain('--- stderr ---');
-      expect(log).toContain('pre-backup boom');
+      const failedLog = failed.logOutput ?? '';
+      expect(failedLog).toContain('========== Pre-Backup Commands ==========');
+      expect(failedLog).toContain('$ printf');
+      expect(failedLog).toContain('exit code: 7');
+      expect(failedLog).toContain('--- stderr ---');
+      expect(failedLog).toContain('pre-backup boom');
 
       // No destination work happened: the directory was never created and the
       // run records no artifact.
-      expect(await pathExists(SERVICES.lb, destination)).toBe(false);
-      expect(run.artifactPath ?? null).toBeNull();
+      expect(await pathExists(SERVICES.lb, failedDestination)).toBe(false);
+      expect(failed.artifactPath ?? null).toBeNull();
     },
     TEST_TIMEOUT_MS
   );

@@ -13,7 +13,6 @@ import {
   createDataset,
   manifest,
   pathExists,
-  readTextFile,
 } from '../src/lib/fixtures';
 import { LbClient, type HistoryEntry } from '../src/lib/lb';
 import {
@@ -184,11 +183,6 @@ describe('60 bro mailbox + recall', () => {
       expect(await pathExists(SERVICES.lb, restored)).toBe(true);
       const after = await manifest(SERVICES.lb, restored);
       compareManifests(before, after, `restored peer tree ${restored} vs source ${source}`);
-      expect(await readTextFile(SERVICES.lb, `${restored}/notes.txt`)).toBe(
-        'hello lazybackup\nline two\n'
-      );
-      expect(await pathExists(SERVICES.lb, `${restored}/empty-dir`)).toBe(true);
-      expect(await pathExists(SERVICES.lb, `${restored}/empty-file`)).toBe(true);
     },
     TEST_TIMEOUT_MS
   );

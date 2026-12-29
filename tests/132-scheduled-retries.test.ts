@@ -4,16 +4,17 @@
  * A scheduled run to a down SSH destination fails:
  *   - row `failed` with `retryState=scheduled` and `retryAt` ≈ 5 min later,
  *     and NO failure webhook yet (deferred while the chain is alive);
- *   - restarting the instance before `retryAt` keeps the chain (persisted in
- *     SQLite). While stopped, the test advances `retry_at` to a few seconds
- *     ahead in the instance SQLite so it does not wait the full 5-minute
- *     backoff (the original 5-minute value is asserted first);
- *   - repairing the destination (server host/port) lets the retry run; it
+ *   - restarting the instance once before both `retryAt`s keeps both chains
+ *     (persisted in SQLite). While stopped, the test advances both `retry_at`
+ *     values to a few seconds ahead in the instance SQLite so it does not wait
+ *     the full 5-minute backoff (the original 5-minute values are asserted
+ *     first);
+ *   - repairing the destination (server host/port) lets A's retry run; it
  *     succeeds, the failed row becomes `recovered` with `recoveredByHistoryId`,
  *     the retry log starts with the retry marker, and still no failure webhook
  *     arrived.
- * Another scheduled config keeps failing until the single allowed retry is
- * exhausted: the failure webhook fires exactly ONCE with `retryAttempts=1`.
+ * B keeps failing until the single allowed retry is exhausted: the failure
+ * webhook fires exactly ONCE with `retryAttempts=1`.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import {
@@ -113,15 +114,18 @@ function assertScheduledFiveMin(row: RetryHistory): void {
   expect(diff).toBeLessThan(6 * 60_000);
 }
 
-async function stopAndAccelerateRetry(historyId: string, secondsAhead = 20): Promise<void> {
-  expect(/^[A-Za-z0-9_-]+$/.test(historyId), `unsafe history id ${historyId}`).toBe(true);
+async function stopAndAccelerateRetries(historyIds: string[], secondsAhead = 20): Promise<void> {
+  for (const historyId of historyIds) {
+    expect(/^[A-Za-z0-9_-]+$/.test(historyId), `unsafe history id ${historyId}`).toBe(true);
+  }
   const newEpoch = Math.floor(Date.now() / 1000) + secondsAhead;
+  const updates = historyIds
+    .map((historyId) => `UPDATE backup_history SET retry_at = ${newEpoch} WHERE id = '${historyId}';`)
+    .join(' ');
   await stopRelInstance(SERVICE);
-  await runInRelInstance(
-    SERVICE,
-    `sqlite3 /app/data/data.db "UPDATE backup_history SET retry_at = ${newEpoch} WHERE id = '${historyId}';"`,
-    { image: TEST_IMAGE }
-  );
+  await runInRelInstance(SERVICE, `sqlite3 /app/data/data.db "${updates}"`, {
+    image: TEST_IMAGE,
+  });
 }
 
 async function restartAndLogin(): Promise<void> {
@@ -220,18 +224,22 @@ afterAll(async () => {
 
 describe('132 scheduled retries', () => {
   test(
-    'deferred failure survives a restart, destination repair lets the retry succeed; no webhook',
+    'one restart: repaired retry recovers without a webhook; exhausted chain alerts once',
     async () => {
-      // No failure webhook yet while the retry chain is alive.
+      // No failure webhook yet while both retry chains are alive.
       await sleep(500);
-      expect((await requests()).filter((r) => r.body.includes(aFailedId))).toHaveLength(0);
+      const initial = await requests();
+      expect(
+        initial.filter((r) => r.body.includes(aFailedId) || r.body.includes(bFailedId))
+      ).toHaveLength(0);
+      expect(initial).toHaveLength(0);
 
-      // Restart before retryAt with the persisted retry_at advanced in SQLite
-      // (the original ≈5 min value was asserted in beforeAll).
-      await stopAndAccelerateRetry(aFailedId);
+      // Restart before both retryAt values with the persisted retry_at values
+      // advanced in SQLite (the original ≈5 min values were asserted in beforeAll).
+      await stopAndAccelerateRetries([aFailedId, bFailedId]);
       await restartAndLogin();
 
-      // Repair the destination: point the server row at the real ssh-a:22.
+      // Repair A's destination: point the server row at the real ssh-a:22.
       const repaired = await lb.put(`/api/servers/${serverId}`, {
         name: serverName,
         host: 'ssh-a',
@@ -290,21 +298,8 @@ describe('132 scheduled retries', () => {
       expect(aRequests, JSON.stringify(aRequests)).toHaveLength(0);
 
       await lb.put(`/api/backups/${aCfg.id}`, { enabled: false });
-    },
-    TEST_TIMEOUT_MS
-  );
 
-  test(
-    'exhausted retry chain sends the failure webhook exactly once',
-    async () => {
-      await clearWebhookRequests();
-      expect((await requests()).length).toBe(0);
-
-      // Restart before B's retryAt with the persisted retry_at advanced.
-      await stopAndAccelerateRetry(bFailedId);
-      await restartAndLogin();
-
-      // The single retry runs (still against the down destination), fails,
+      // B's single retry runs (still against the down destination), fails,
       // the chain is exhausted and the failure webhook fires.
       const secondFailure = await waitFor(
         async () => {

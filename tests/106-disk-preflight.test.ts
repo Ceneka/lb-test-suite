@@ -7,7 +7,8 @@
  * every run; now:
  *
  * - a deduplicated Docker volume backup streams: no `Low disk space:` line at
- *   all (temp needs 256 MiB, the destination 2 × the new dedup data);
+ *   all (temp needs 256 MiB, the destination 2 × the new dedup data), also
+ *   asserted in the abort scenario where the same config turns dedup on;
  * - a non-deduplicated volume → S3 still stages and still warns on the temp
  *   dir with the 2 × last-run rule;
  * - a non-deduplicated volume → unencrypted local destination never touches
@@ -135,17 +136,6 @@ async function runWithHistory(input: Record<string, unknown>) {
 
 describe('106 disk preflight follows the run shape', () => {
   test(
-    'deduplicated volume backup streams: no Low disk space line',
-    async () => {
-      const name = `s7-pre-dedup-${uniqueSuffix()}`;
-      const { run, lowLines } = await runWithHistory(volumeConfig(name, { enableDedup: true }));
-      expect(run.logOutput ?? '').toContain('Deduplicated landing: streaming');
-      expect(lowLines).toEqual([]);
-    },
-    TEST_TIMEOUT_MS
-  );
-
-  test(
     'non-deduplicated volume → S3 stages and still warns on the temp dir',
     async () => {
       const name = `s7-pre-s3-${uniqueSuffix()}`;
@@ -207,8 +197,14 @@ describe('106 disk preflight aborts runs that cannot fit', () => {
       await lb.put(`/api/backups/${config.id}`, { enableDedup: true });
       const run = await lb.runBackupToCompletion(config.id, { timeoutMs: RUN_TIMEOUT_MS });
       expect(run.status).toBe('success');
-      expect(run.logOutput ?? '').toContain('Deduplicated landing: streaming');
-      expect(run.logOutput ?? '').not.toContain(ABORT_PREFIX);
+      const dedupLog = run.logOutput ?? '';
+      expect(dedupLog).toContain('Deduplicated landing: streaming');
+      expect(dedupLog).not.toContain(ABORT_PREFIX);
+      // Streamed dedup runs never warn about the temp dir.
+      const dedupLowLines = dedupLog
+        .split('\n')
+        .filter((line) => line.startsWith('Low disk space:'));
+      expect(dedupLowLines).toEqual([]);
       expect(await markerExists(marker), 'pre-backup command ran on the dedup run').toBe(true);
       await execInService(SERVICES.lb, `rm -f ${shQuote(marker)}`);
     },

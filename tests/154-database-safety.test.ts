@@ -127,106 +127,125 @@ describe('154 database safety', () => {
   test(
     'a SQLite source that is gone fails the run, creates nothing, and its backup still restores',
     async () => {
-      for (const where of ['local', 'ssh'] as const) {
-        const service = where === 'local' ? LB : SERVICES.sshA;
-        const file = `/data/dbsafe-gone-${where}-${id}.db`;
-        await sqliteScript(service, file, sqliteSeedSql(200));
-        const checksum = await sqliteQuery(service, file, SQLITE_CHECKSUM_SQL);
-        const config = await lb.createBackup(
-          databaseBackup({
-            name: `dbsafe-gone-${where}-${id}`,
-            ...(where === 'ssh' ? { sourceKind: 'server', serverId: sshA } : {}),
-            dbEngine: 'sqlite',
-            sourcePath: file,
-            destinationPath: `/backups/dbsafe-gone-${where}-${id}`,
-          })
-        );
-        const good = await runOk(lb, config.id);
-        await sh(service, `mv ${file} ${file}.moved`);
-        for (let i = 0; i < 2; i += 1) {
-          expect((await runAny(lb, config.id)).status, where).toBe('failed');
-          expect(await pathExists(service, file), `${where}: no empty database`).toBe(false);
-        }
-        await restoreInPlace(good.id);
-        expect(await sqliteQuery(service, file, 'PRAGMA integrity_check;')).toBe('ok');
-        expect(await sqliteQuery(service, file, SQLITE_CHECKSUM_SQL)).toBe(checksum);
-      }
+      await Promise.all(
+        (['local', 'ssh'] as const).map(async (where) => {
+          try {
+            const service = where === 'local' ? LB : SERVICES.sshA;
+            const file = `/data/dbsafe-gone-${where}-${id}.db`;
+            await sqliteScript(service, file, sqliteSeedSql(200));
+            const checksum = await sqliteQuery(service, file, SQLITE_CHECKSUM_SQL);
+            const config = await lb.createBackup(
+              databaseBackup({
+                name: `dbsafe-gone-${where}-${id}`,
+                ...(where === 'ssh' ? { sourceKind: 'server', serverId: sshA } : {}),
+                dbEngine: 'sqlite',
+                sourcePath: file,
+                destinationPath: `/backups/dbsafe-gone-${where}-${id}`,
+              })
+            );
+            const good = await runOk(lb, config.id);
+            await sh(service, `mv ${file} ${file}.moved`);
+            for (let i = 0; i < 2; i += 1) {
+              expect((await runAny(lb, config.id)).status, where).toBe('failed');
+              expect(await pathExists(service, file), `${where}: no empty database`).toBe(false);
+            }
+            await restoreInPlace(good.id);
+            expect(await sqliteQuery(service, file, 'PRAGMA integrity_check;')).toBe('ok');
+            expect(await sqliteQuery(service, file, SQLITE_CHECKSUM_SQL)).toBe(checksum);
+          } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error);
+            throw new Error(`${where}: ${detail}`);
+          }
+        })
+      );
     },
     TIMEOUT
   );
 
-  for (const where of ['local', 'ssh'] as const) test(
-    `cancelling a large PostgreSQL restore (${where}) leaves the target exactly as it was`,
+  test(
+    'cancelling a large PostgreSQL restore (local and ssh) leaves the target exactly as it was',
     async () => {
-      const fingerprint = (database: string) =>
-        psql(
-          database,
-          `SELECT (SELECT string_agg(relname || relkind::text, ',' ORDER BY relname) FROM pg_class WHERE relnamespace = 'public'::regnamespace);
+      const databases = {
+        local: `dbsafe_cancel_local_${id}`,
+        ssh: `dbsafe_cancel_ssh_${id}`,
+      } as const;
+      // CREATE DATABASE is serialized; the rest of both cases runs in parallel.
+      for (const database of Object.values(databases)) await createPostgres(database);
+      await Promise.all(
+        (['local', 'ssh'] as const).map(async (where) => {
+          try {
+            const fingerprint = (database: string) =>
+              psql(
+                database,
+                `SELECT (SELECT string_agg(relname || relkind::text, ',' ORDER BY relname) FROM pg_class WHERE relnamespace = 'public'::regnamespace);
 SELECT count(*), sum(hashtextextended(t::text, 0)) FROM big t;
 SELECT count(*), sum(hashtextextended(t::text, 0)) FROM small t;`
-        );
-      {
-        const database = `dbsafe_cancel_${where}_${id}`;
-        await createPostgres(database);
-        await psql(
-          database,
-          `CREATE TABLE small (id int PRIMARY KEY, label text);
+              );
+            const database = databases[where];
+            await psql(
+              database,
+              `CREATE TABLE small (id int PRIMARY KEY, label text);
 INSERT INTO small SELECT g, 'fila ñ ' || g FROM generate_series(1, 500) g;
 CREATE TABLE big (id int PRIMARY KEY, a text, b text);
 INSERT INTO big SELECT g, md5(g::text), repeat(md5((g * 7)::text), 3) FROM generate_series(1, 400000) g;
 CREATE INDEX big_a ON big (a);`
-        );
-        const original = await fingerprint(database);
-        const config = await lb.createBackup(postgresBackup(database, where === 'ssh' ? sshA : null));
-        const run = await runOk(lb, config.id);
-
-        // The target moved on since the backup; a cancelled restore keeps that.
-        await psql(
-          database,
-          `DELETE FROM big WHERE id % 3 = 0; UPDATE small SET label = 'newer' WHERE id < 50; CREATE TABLE added_later AS SELECT 1 AS x;`
-        );
-        const before = await fingerprint(database);
-        expect(before).not.toBe(original);
-
-        const started = await lb.post<{ restoreId: string }>(`/api/history/${run.id}/restore`, {
-          confirm: true,
-        });
-        expect(started.status).toBe(202);
-        await waitFor(
-          async () =>
-            (await psql(
-              'postgres',
-              `SELECT count(*) FROM pg_stat_activity WHERE datname = '${database}' AND state = 'active' AND query ILIKE 'COPY%big%'`
-            )) !== '0',
-          { timeoutMs: 90_000, intervalMs: 50, label: `${where}: the restore loading rows` }
-        );
-        const cancelled = await lb.post(`/api/restores/${started.data.restoreId}/cancel`, {});
-        expect(cancelled.status).toBe(200);
-        const row = await waitFor(
-          async () => {
-            const res = await lb.get<{ status: string; errorMessage?: string; logOutput?: string }>(
-              `/api/restores/${started.data.restoreId}`
             );
-            return res.data.status === 'running' ? null : res.data;
-          },
-          { timeoutMs: 60_000, label: `${where}: the cancelled restore to end` }
-        );
-        expect(row.status).toBe('failed');
-        expect(row.errorMessage).toContain('Cancelled by user');
-        expect(
-          await psql(
-            'postgres',
-            `SELECT count(*) FROM pg_stat_activity WHERE datname = '${database}'`
-          ),
-          `${where}: no session is left behind`
-        ).toBe('0');
-        expect(await fingerprint(database), where).toBe(before);
+            const original = await fingerprint(database);
+            const config = await lb.createBackup(postgresBackup(database, where === 'ssh' ? sshA : null));
+            const run = await runOk(lb, config.id);
 
-        // The same backup still restores completely afterwards.
-        await psql(database, 'DROP TABLE added_later');
-        await restoreInPlace(run.id);
-        expect(await fingerprint(database), where).toBe(original);
-      }
+            // The target moved on since the backup; a cancelled restore keeps that.
+            await psql(
+              database,
+              `DELETE FROM big WHERE id % 3 = 0; UPDATE small SET label = 'newer' WHERE id < 50; CREATE TABLE added_later AS SELECT 1 AS x;`
+            );
+            const before = await fingerprint(database);
+            expect(before).not.toBe(original);
+
+            const started = await lb.post<{ restoreId: string }>(`/api/history/${run.id}/restore`, {
+              confirm: true,
+            });
+            expect(started.status).toBe(202);
+            await waitFor(
+              async () =>
+                (await psql(
+                  'postgres',
+                  `SELECT count(*) FROM pg_stat_activity WHERE datname = '${database}' AND state = 'active' AND query ILIKE 'COPY%big%'`
+                )) !== '0',
+              { timeoutMs: 90_000, intervalMs: 50, label: `${where}: the restore loading rows` }
+            );
+            const cancelled = await lb.post(`/api/restores/${started.data.restoreId}/cancel`, {});
+            expect(cancelled.status).toBe(200);
+            const row = await waitFor(
+              async () => {
+                const res = await lb.get<{ status: string; errorMessage?: string; logOutput?: string }>(
+                  `/api/restores/${started.data.restoreId}`
+                );
+                return res.data.status === 'running' ? null : res.data;
+              },
+              { timeoutMs: 60_000, label: `${where}: the cancelled restore to end` }
+            );
+            expect(row.status).toBe('failed');
+            expect(row.errorMessage).toContain('Cancelled by user');
+            expect(
+              await psql(
+                'postgres',
+                `SELECT count(*) FROM pg_stat_activity WHERE datname = '${database}'`
+              ),
+              `${where}: no session is left behind`
+            ).toBe('0');
+            expect(await fingerprint(database), where).toBe(before);
+
+            // The same backup still restores completely afterwards.
+            await psql(database, 'DROP TABLE added_later');
+            await restoreInPlace(run.id);
+            expect(await fingerprint(database), where).toBe(original);
+          } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error);
+            throw new Error(`${where}: ${detail}`);
+          }
+        })
+      );
     },
     TIMEOUT
   );

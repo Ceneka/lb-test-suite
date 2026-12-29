@@ -1,20 +1,17 @@
 /**
- * Instance meta-backup to a Bro peer (P1-09 variant) and the recovery-kit API
- * surface (P2-04).
+ * Instance meta-backup to a Bro peer (P1-09 variant).
  *
  * - The API refuses to save a `lazybackup_instance` config with a Bro
  *   destination and no archive passphrase (400); with one, the passphrase-
  *   wrapped archive is delivered like any other peer artifact.
- * - Recovery kits can be generated (session + step-up) and are refused by an
- *   instance that is not fresh. The full DR drill lives in
- *   `tests/140-recovery-kit.test.ts` on dedicated `lb-dr`/`lazybro-dr` services
- *   so the rebuilt instance can answer on the same hostname as before.
+ * - The full DR drill lives in `tests/140-recovery-kit.test.ts` on dedicated
+ *   `lb-dr`/`lazybro-dr` services so the rebuilt instance can answer on the
+ *   same hostname as before.
  */
 import { beforeAll, describe, expect, test } from 'bun:test';
-import { execInService, LB_PASSWORD, SERVICES, shQuote } from '../src/lib/env';
+import { execInService, SERVICES, shQuote } from '../src/lib/env';
 import { LbClient } from '../src/lib/lb';
 import {
-  encodeRecoveryKitText,
   ensureAgeVault,
   ensureBroPairing,
   fileHead,
@@ -24,7 +21,6 @@ import {
   uniqueSuffix,
   waitForDelivery,
   type BroPair,
-  type RecoveryKitPayload,
 } from '../src/lib/bro';
 
 type BroRun = {
@@ -82,13 +78,7 @@ function instanceBackupInput(options: {
   };
 }
 
-function decodeKitText(kitText: string): RecoveryKitPayload {
-  const match = /lbrk1\.([A-Za-z0-9_-]+)/.exec(kitText);
-  if (!match?.[1]) throw new Error('Recovery kit not found in response');
-  return JSON.parse(Buffer.from(match[1], 'base64url').toString('utf8')) as RecoveryKitPayload;
-}
-
-describe('64 bro instance + recovery kit', () => {
+describe('64 bro instance', () => {
   test(
     'instance backup to a peer requires a passphrase and delivers wrapped ciphertext',
     async () => {
@@ -152,37 +142,4 @@ describe('64 bro instance + recovery kit', () => {
     },
     TEST_TIMEOUT_MS
   );
-
-  test('recovery kit generation works; import is refused on a non-fresh instance', async () => {
-    const response = await lb.post<{ status: string; kit?: RecoveryKitPayload }>('/api/peers', {
-      action: 'recoveryKit',
-      peerId: pair.lbSide.id,
-      currentPassword: LB_PASSWORD,
-    });
-    expect(response.status).toBe(200);
-    expect(response.data.status).toBe('ready');
-    const kit = response.data.kit;
-    if (!kit) throw new Error(`recoveryKit returned no kit: ${response.text}`);
-    expect(kit.peerId).toBe(pair.lbSide.id);
-    expect(kit.transport).toBe('mailbox');
-    expect(kit.remoteBaseUrl).toBe('http://lb-peer:3000');
-    expect(kit.quotaBytes).toBe(pair.lbSide.quotaBytes);
-    expect(kit.token.startsWith('lbpeer_')).toBe(true);
-
-    // Round-trip through the text form the UI copies.
-    const kitText = encodeRecoveryKitText(kit);
-    expect(kitText.startsWith('lbrk1.')).toBe(true);
-    expect(decodeKitText(kitText)).toEqual(kit);
-
-    // Importing into an instance that already has friends/backups is refused
-    // before any row is written.
-    const imported = await peer.post(
-      '/api/recovery',
-      { action: 'importKit', kit: kitText },
-      { allowError: true }
-    );
-    expect(imported.status).toBe(409);
-    expect(imported.text).toContain('fresh install');
-    expect((await peer.get<{ peers: unknown[] }>('/api/peers')).data.peers.length).toBe(1);
-  }, TEST_TIMEOUT_MS);
 });

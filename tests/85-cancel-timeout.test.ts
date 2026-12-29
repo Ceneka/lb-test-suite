@@ -2,8 +2,8 @@
  * v0.8 — cancel a running backup (`POST /api/history/:id/cancel`) and the
  * optional per-backup run time limit (`runTimeoutMinutes`).
  *
- * Both runs copy a 30 MiB random file from the LazyBackup host to ssh-b with a
- * 150 KiB/s bandwidth limit, so the transfer alone would take minutes. That
+ * Both runs copy a 12 MiB random file from the LazyBackup host to ssh-b with a
+ * 150 KiB/s bandwidth limit, so the transfer alone takes ~82 s. That
  * makes the abort observable while rsync is really moving bytes:
  *
  * - cancel → 200 `{success, historyId}`; the run ends `failed` with
@@ -24,8 +24,8 @@ import {
   waitForRunOutcome,
 } from '../src/lib/server-paths';
 
-const SLOW_BYTES = 30 * 1024 * 1024;
-/** 150 KiB/s → a 30 MiB transfer needs ~3.5 minutes. */
+const SLOW_BYTES = 12 * 1024 * 1024;
+/** 150 KiB/s → a 12 MiB transfer needs ~82 s (past the 1 min timeout). */
 const SLOW_KBPS = 150;
 const RUN_TIMEOUT_MINUTES = 1;
 

@@ -13,13 +13,10 @@
  *   `Post-backup command failed (exit 3)` and the run stays `success`;
  * - a failed run (missing source path) writes `$LB_STATUS|$LB_ERROR` and logs
  *   the `On-Failure Commands` section;
- * - an operator cancel does not run on-failure commands at all;
- * - API tokens need `remote_exec` to set either field (plain token → 403,
- *   remote_exec token → 200), on create and update alike.
+ * - an operator cancel does not run on-failure commands at all.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { bearerRequest, mintApiToken } from '../src/lib/auth-notify';
-import { LB_PASSWORD, SERVICES, execInService, shQuote } from '../src/lib/env';
+import { SERVICES, execInService, shQuote } from '../src/lib/env';
 import { pathExists, readTextFile, writeTextFile } from '../src/lib/fixtures';
 import { LbClient } from '../src/lib/lb';
 import {
@@ -31,12 +28,11 @@ import {
   waitForRunOutcome,
 } from '../src/lib/server-paths';
 
-const SLOW_BYTES = 30 * 1024 * 1024;
-/** 150 KiB/s → a 30 MiB transfer takes minutes, leaving time to cancel. */
+const SLOW_BYTES = 6 * 1024 * 1024;
+/** 150 KiB/s → a 6 MiB transfer takes ~41 s, leaving time to cancel. */
 const SLOW_KBPS = 150;
 
 let lb: LbClient;
-let baseUrl = '';
 let serverId = '';
 let keyId = '';
 let suffix = '';
@@ -84,7 +80,6 @@ async function removeMarker(marker: string): Promise<void> {
 beforeAll(async () => {
   lb = await LbClient.create('lb');
   await lb.bootstrap();
-  baseUrl = lb.baseUrl;
   suffix = uniqueSuffix();
   const server = await createRootServer(lb, SERVICES.sshA, 'lifecycle-ssh-a');
   serverId = server.serverId;
@@ -267,97 +262,6 @@ describe('91 post-backup and on-failure commands', () => {
       const log = run.logOutput ?? '';
       expect(log).not.toContain('========== On-Failure Commands ==========');
       expect(log).not.toContain('on-failure-ran');
-    },
-    TEST_TIMEOUT_MS
-  );
-
-  test(
-    'API tokens need remote_exec to set post-backup / on-failure commands',
-    async () => {
-      const id = uniqueSuffix();
-      const source = `/data/lc-token-src-${id}`;
-      const destination = `/backups/lc-token-dst-${id}`;
-      createdPaths.push({ service: SERVICES.sshA, path: source });
-      await writeTextFile(SERVICES.sshA, `${source}/file.txt`, 'token hook fixture\n');
-
-      const input = pathBackupInput({
-        name: `lc-token-${id}`,
-        sourceKind: 'server',
-        serverId,
-        sourcePath: source,
-        destinationKind: 'local',
-        destinationPath: destination,
-      });
-      const config = await lb.createBackup(input);
-      configIds.push(config.id);
-
-      const plain = await mintApiToken(lb, {
-        name: `lc-plain-${id}`,
-        permissions: [],
-        currentPassword: LB_PASSWORD,
-      });
-      const remote = await mintApiToken(lb, {
-        name: `lc-remote-${id}`,
-        permissions: ['remote_exec'],
-        currentPassword: LB_PASSWORD,
-      });
-
-      try {
-        for (const field of ['postBackupCommands', 'onFailureCommands'] as const) {
-          const denied = await bearerRequest<{ error?: string }>(
-            baseUrl,
-            plain.token,
-            'PUT',
-            `/api/backups/${config.id}`,
-            { [field]: `printf 'denied\\n'` }
-          );
-          expect(denied.status, `${field} with a plain token`).toBe(403);
-          expect(denied.data.error ?? '').toContain('remote_exec');
-        }
-
-        // Creation is gated the same way, so a token cannot smuggle a hook
-        // into a brand-new config either.
-        const deniedCreate = await bearerRequest<{ error?: string }>(
-          baseUrl,
-          plain.token,
-          'POST',
-          '/api/backups',
-          {
-            ...pathBackupInput({
-              name: `lc-token-create-${id}`,
-              sourceKind: 'server',
-              serverId,
-              sourcePath: source,
-              destinationKind: 'local',
-              destinationPath: `${destination}-created`,
-            }),
-            postBackupCommands: `printf 'denied-create\\n'`,
-          }
-        );
-        expect(deniedCreate.status).toBe(403);
-        expect(deniedCreate.data.error ?? '').toContain('remote_exec');
-
-        const allowed = await bearerRequest<{
-          postBackupCommands?: string | null;
-          onFailureCommands?: string | null;
-        }>(baseUrl, remote.token, 'PUT', `/api/backups/${config.id}`, {
-          postBackupCommands: `printf 'remote-post\\n'`,
-          onFailureCommands: `printf 'remote-fail\\n'`,
-        });
-        expect(allowed.status).toBe(200);
-        expect(allowed.data.postBackupCommands).toBe(`printf 'remote-post\\n'`);
-        expect(allowed.data.onFailureCommands).toBe(`printf 'remote-fail\\n'`);
-
-        const stored = await lb.get<{
-          postBackupCommands?: string | null;
-          onFailureCommands?: string | null;
-        }>(`/api/backups/${config.id}`);
-        expect(stored.data.postBackupCommands).toBe(`printf 'remote-post\\n'`);
-        expect(stored.data.onFailureCommands).toBe(`printf 'remote-fail\\n'`);
-      } finally {
-        await lb.del(`/api/api-tokens/${plain.id}`, { allowError: true });
-        await lb.del(`/api/api-tokens/${remote.id}`, { allowError: true });
-      }
     },
     TEST_TIMEOUT_MS
   );

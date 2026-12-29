@@ -138,6 +138,10 @@ describe('146 password server to SSH key', () => {
       expect(String(refused.data.error ?? '')).toContain('uses password login');
       expect(String(refused.data.error ?? '')).toContain('Switch to SSH key');
 
+      // Nothing was stored for the rejected config.
+      const backups = await lb.get<Array<{ name: string }>>('/api/backups');
+      expect(backups.data.some((backup) => backup.name === `pwkey-refused-${id}`)).toBe(false);
+
       const beforeRow = await serverRowFromDb(server.id);
       expect(beforeRow.authType).toBe('password');
       expect(beforeRow.password).toBe(SSH.passwordUser.password);

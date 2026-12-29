@@ -21,9 +21,16 @@
  * - a separate config whose damaged run references a chunk that no longer
  *   exists in the source stays marked `Damaged` after repair + a new backup
  *   (its deep check keeps reporting the missing chunk).
+ *
+ * Part 3 (read_only token permissions):
+ * - a `read_only` token may run a quick verification (triggeredBy = token
+ *   name, detail readable via GET /api/verifications/:id), while a deep
+ *   verification and repair are 403.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import {
+  bearerRequest,
+  mintApiToken,
   restoreSettings,
   setSettings,
   snapshotSettings,
@@ -47,8 +54,9 @@ import {
   getHistoryWithDamage,
   isRepairResult,
   type VerifyResultPayload,
+  type VerifyRunDetail,
 } from '../src/lib/dedup-verify';
-import { SERVICES, execInService, shQuote } from '../src/lib/env';
+import { LB_PASSWORD, SERVICES, execInService, shQuote } from '../src/lib/env';
 import { manifest, pathExists } from '../src/lib/fixtures';
 import { LbClient, type HistoryEntry } from '../src/lib/lb';
 import {
@@ -465,6 +473,90 @@ describe('112 dedup verify/repair local', () => {
       compareManifests(before2, await manifest(SERVICES.lb, restored2), 'gone config run 2 restore');
       // Sanity: run 1's historical manifest is the one still damaged.
       expect(before1.length).toBeGreaterThan(0);
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  test(
+    'read_only token: quick verify 200 with token trigger, detail 200, deep and repair 403',
+    async () => {
+      const id = uniqueSuffix();
+      const source = `/data/dv-perm-src-${id}`;
+      const destination = `/backups/dv-perm-dst-${id}`;
+      await writeRandomFile(SERVICES.lb, `${source}/data.bin`, 256 * 1024);
+      const config = await lb.createBackup(
+        localPathDedupInput({
+          name: `dv-perm-${id}`,
+          sourcePath: source,
+          destinationPath: destination,
+        })
+      );
+      configIds.push(config.id);
+      const run = await lb.runBackupToCompletion(config.id, { timeoutMs: RUN_TIMEOUT_MS });
+      expect(run.status).toBe('success');
+
+      const token = await mintApiToken(lb, {
+        name: `dv-readonly-${id}`,
+        permissions: ['read_only'],
+        currentPassword: LB_PASSWORD,
+      });
+      try {
+        const summary = await bearerRequest<{ runs: unknown[] }>(
+          lb.baseUrl,
+          token.token,
+          'GET',
+          `/api/backups/${config.id}/verify`
+        );
+        expect(summary.status).toBe(200);
+        expect(Array.isArray(summary.data.runs)).toBe(true);
+
+        // Quick verification is on the read_only exception list.
+        const quick = await bearerRequest<VerifyRunDetail>(
+          lb.baseUrl,
+          token.token,
+          'POST',
+          `/api/backups/${config.id}/verify`,
+          { readData: false, wait: true }
+        );
+        expect(quick.status).toBe(200);
+        expect(quick.data.status).toBe('ok');
+        expect(quick.data.readData).toBe(false);
+        expect(quick.data.triggeredBy).toBe(token.name);
+
+        const quickDetail = await bearerRequest<VerifyRunDetail>(
+          lb.baseUrl,
+          token.token,
+          'GET',
+          `/api/verifications/${quick.data.id}`
+        );
+        expect(quickDetail.status).toBe(200);
+        expect(quickDetail.data.id).toBe(quick.data.id);
+
+        // Deep verification reads every pack and is refused for read_only tokens.
+        const deep = await bearerRequest<{ error?: string }>(
+          lb.baseUrl,
+          token.token,
+          'POST',
+          `/api/backups/${config.id}/verify`,
+          { readData: true, wait: true }
+        );
+        expect(deep.status).toBe(403);
+        expect(String(deep.data.error ?? '')).toContain('read_only');
+        expect(String(deep.data.error ?? '')).toContain('Deep verification');
+
+        // Repair is a mutation and refused by the middleware for read_only.
+        const repair = await bearerRequest<{ error?: string }>(
+          lb.baseUrl,
+          token.token,
+          'POST',
+          `/api/backups/${config.id}/repair`,
+          { confirm: true }
+        );
+        expect(repair.status).toBe(403);
+        expect(String(repair.data.error ?? '')).toContain('read_only');
+      } finally {
+        await lb.del(`/api/api-tokens/${token.id}`, { allowError: true }).catch(() => undefined);
+      }
     },
     TEST_TIMEOUT_MS
   );

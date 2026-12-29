@@ -49,7 +49,7 @@ type RestoreRunRow = {
 
 /** Large enough (zero-filled) that a local rsync restore takes well over the
  * HTTP round trip of a cancel request, so the happy-path cancel is the norm. */
-const BIG_CANCEL_BYTES = 384 * 1024 * 1024;
+const BIG_CANCEL_BYTES = 128 * 1024 * 1024;
 
 let lb: LbClient;
 let suffix = '';

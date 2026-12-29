@@ -46,6 +46,7 @@ const INSTANCE_PASSPHRASE = 'lbt-dr-instance-passphrase-123';
 let dr: LbClient;
 let friendId = '';
 let friendRemoteBaseUrl = '';
+let friendQuotaBytes = 0;
 let kitText = '';
 let pathConfigId = '';
 let pathRunId = '';
@@ -96,6 +97,7 @@ beforeAll(async () => {
   });
   friendId = friend.id;
   friendRemoteBaseUrl = friend.remoteBaseUrl;
+  friendQuotaBytes = friend.quotaBytes;
   expect(friend.kind).toBe('lazybro');
   expect(friend.status).toBe('active');
 }, TEST_TIMEOUT_MS);
@@ -193,6 +195,8 @@ describe('140 recovery kit full disaster recovery', () => {
       const kit = kitRes.data.kit;
       if (!kit) throw new Error(`recoveryKit returned no kit: ${kitRes.text}`);
       expect(kit.peerId).toBe(friendId);
+      expect(kit.transport).toBe('mailbox');
+      expect(kit.quotaBytes).toBe(friendQuotaBytes);
       // LazyBro is outbound-only: the friend row has no inbound URL, and the kit
       // carries that same value; the rebuilt instance is reached at its old hostname.
       expect(kit.remoteBaseUrl).toBe(friendRemoteBaseUrl);

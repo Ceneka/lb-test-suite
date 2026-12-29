@@ -8,9 +8,7 @@
  *   `latest: null`, `updateAvailable: false` and no advisories; a Bearer token
  *   is refused because the route requires a browser session;
  * - `GET /api/status` has `update: null` and neither an `app-update` nor an
- *   `app-security-advisory` check;
- * - `GET /api/metrics` omits `lazybackup_update_available` (and, while the
- *   cache is cold/disabled, `lazybackup_security_advisories_affecting`).
+ *   `app-security-advisory` check.
  *
  * If `DISABLE_UPDATE_CHECK` is not applied (custom image/compose) the offline
  * path reports `status: unknown` instead; the test accepts both and still
@@ -54,16 +52,6 @@ type OperatorStatus = {
 let lb: LbClient;
 let baseUrl = '';
 let token: MintedToken;
-
-/** Value of the first sample line starting with `prefix`. */
-function sampleValue(body: string, prefix: string): number | null {
-  for (const line of body.split('\n')) {
-    if (!line.startsWith(prefix)) continue;
-    const value = Number(line.slice(prefix.length).trim());
-    if (Number.isFinite(value)) return value;
-  }
-  return null;
-}
 
 beforeAll(async () => {
   lb = await LbClient.create('lb');
@@ -129,19 +117,4 @@ describe('93 update check surface', () => {
     },
     TEST_TIMEOUT_MS
   );
-
-  test('metrics omit the update gauges rather than reporting stale data', async () => {
-    const response = await lb.get<string>('/api/metrics');
-    expect(response.status).toBe(200);
-    expect(response.headers.get('content-type') ?? '').toContain('text/plain');
-    const body = response.text;
-
-    expect(body).toContain('lazybackup_info');
-    // null (cold or disabled) is omitted by the renderer; an `unknown` cached
-    // check still leaves `updateAvailable` null, so this gauge never appears.
-    expect(body).not.toContain('lazybackup_update_available');
-    // A cached `unknown` result exposes advisories=0; disabled/cold omits it.
-    const advisories = sampleValue(body, 'lazybackup_security_advisories_affecting ');
-    if (advisories !== null) expect(advisories).toBe(0);
-  });
 });

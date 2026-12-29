@@ -61,14 +61,20 @@ beforeAll(async () => {
 }, TIMEOUT);
 
 describe('153 Bro Space data safety', () => {
-  // One test per mode: they take different ways to keep the delivered version.
-  for (const dedup of [true, false]) test(
-    `${dedup ? 'deduplicated' : 'plain'}: with the friend offline, the newest delivered version stays restorable until a newer one arrives`,
+  test(
+    'deduplicated and plain: with the friend offline, the newest delivered version stays restorable until a newer one arrives',
     async () => {
       await withLazyBroLock(async () => {
         try {
-          const made = [];
-          {
+          // Both modes share one offline/online LazyBro cycle.
+          const made: Array<{
+            label: string;
+            source: string;
+            configId: string;
+            tree: Awaited<ReturnType<typeof treeManifest>>;
+            delivered: HistoryEntry;
+          }> = [];
+          for (const dedup of [true, false]) {
             const label = dedup ? 'dedup' : 'plain';
             const source = `/data/offline-${label}-${id}`;
             await createDataset(LB, source);
@@ -86,16 +92,19 @@ describe('153 Bro Space data safety', () => {
             const tree = await treeManifest(LB, source);
             const delivered = await runOk(lb, config.id);
             await waitForLazyBroDelivery({ client: lb, historyId: delivered.id });
-            made.push({ label, source, config, tree, delivered });
+            made.push({ label, source, configId: config.id, tree, delivered });
           }
 
           await stopLazyBro();
-          const newest = [];
+          const newest: Array<{
+            run: HistoryEntry;
+            tree: Awaited<ReturnType<typeof treeManifest>>;
+          }> = [];
           for (const entry of made) {
             let last!: HistoryEntry;
             for (let i = 1; i <= 3; i += 1) {
               await sh(LB, `head -c 300000 /dev/urandom > ${entry.source}/new-${i}.bin`);
-              last = await runOk(lb, entry.config.id);
+              last = await runOk(lb, entry.configId);
               expect(last.deliveryState).toBe('waiting');
             }
             newest.push({ run: last, tree: await treeManifest(LB, entry.source) });

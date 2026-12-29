@@ -8,7 +8,8 @@
  *   exceptions (validate_backup / stored-endpoint test / authorize-key)
  * - ad-hoc probes are denied for read_only (SSRF surface)
  * - a plain token cannot set preBackupCommands or run exec_command
- * - remote_exec lifts both restrictions
+ * - remote_exec lifts both restrictions and can set both lifecycle hooks
+ *   (postBackupCommands / onFailureCommands), which persist after PUT
  * - a read_only token cannot download backup contents (403)
  * - a plain token may restore a run in place, not retarget it (403 without
  *   remote_exec); the session cannot restore onto ssh-a's exact `/etc` (400)
@@ -364,7 +365,7 @@ describe('71 API tokens', () => {
     expect(deleted.status).toBe(200);
   }, 120_000);
 
-  test('remote_exec Bearer token can set preBackupCommands and exec', async () => {
+  test('remote_exec Bearer token can set preBackupCommands, hooks and exec', async () => {
     const token = remoteExecToken.token;
 
     const withCommands = await bearerRequest<{ id: string }>(
@@ -382,6 +383,24 @@ describe('71 API tokens', () => {
     expect(withCommands.status).toBe(201);
     const configId = withCommands.data.id;
     createdConfigIds.push(configId);
+
+    const hooks = await bearerRequest<{
+      postBackupCommands?: string | null;
+      onFailureCommands?: string | null;
+    }>(lb.baseUrl, token, 'PUT', `/api/backups/${configId}`, {
+      postBackupCommands: `printf 'remote-post\\n'`,
+      onFailureCommands: `printf 'remote-fail\\n'`,
+    });
+    expect(hooks.status).toBe(200);
+    expect(hooks.data.postBackupCommands).toBe(`printf 'remote-post\\n'`);
+    expect(hooks.data.onFailureCommands).toBe(`printf 'remote-fail\\n'`);
+
+    const storedHooks = await lb.get<{
+      postBackupCommands?: string | null;
+      onFailureCommands?: string | null;
+    }>(`/api/backups/${configId}`);
+    expect(storedHooks.data.postBackupCommands).toBe(`printf 'remote-post\\n'`);
+    expect(storedHooks.data.onFailureCommands).toBe(`printf 'remote-fail\\n'`);
 
     const exec = await bearerRequest<{ stdout: string; exitCode: number | null }>(
       lb.baseUrl,

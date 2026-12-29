@@ -1,11 +1,13 @@
 /**
  * 144 — real POSIX ACLs + xattrs through preserveMetadata.
  *
- * The sshd fixture now ships `acl` and `attr` (setfacl/getfacl, setfattr/
+ * The sshd fixture ships `acl` and `attr` (setfacl/getfacl, setfattr/
  * getfattr), so this scenario creates real ACL entries (access + default ACL)
  * and user xattrs on `ssh-a` and proves they survive:
- *   1. server→local (`ssh-a` → `lb` /backups) → restore to `ssh-b`
+ *   1. server→local (`ssh-a` → `lb` /backups) → restore to `ssh-b` and back to `ssh-a`
  *   2. server→server direct (`ssh-a` → `ssh-b`)
+ *   3. selective restore (`includePaths` of one folder) with metadata, leaving
+ *      the sibling folder out
  * Hard links, numeric uid/gid and sparse files are checked alongside.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -33,24 +35,28 @@ const configIds: string[] = [];
 const cleanup: Array<{ service: string; path: string }> = [];
 
 async function createAclSource(root: string): Promise<void> {
+  const keep = `${root}/keep`;
   await execInService(
     SERVICES.sshA,
     `set -eu
 rm -rf ${shQuote(root)}
-mkdir -p ${shQuote(`${root}/dir`)}
-printf 'acl file\\n' > ${shQuote(`${root}/file.txt`)}
-chmod 640 ${shQuote(`${root}/file.txt`)}
-setfacl -m u:12345:rw- -m g:23456:r-- ${shQuote(`${root}/file.txt`)}
-printf 'inside\\n' > ${shQuote(`${root}/dir/inner.txt`)}
-setfacl -m d:u:12345:r-x ${shQuote(`${root}/dir`)}
-printf 'hard\\n' > ${shQuote(`${root}/hard-a.txt`)}
-ln ${shQuote(`${root}/hard-a.txt`)} ${shQuote(`${root}/hard-b.txt`)}
-printf 'owned\\n' > ${shQuote(`${root}/owned.txt`)}
-chown 12345:23456 ${shQuote(`${root}/owned.txt`)}
-setfattr -n ${ACL_KEY} -v ${ACL_VALUE} ${shQuote(`${root}/file.txt`)}
-dd if=/dev/zero of=${shQuote(`${root}/sparse.bin`)} bs=1 count=0 seek=${SPARSE_SIZE} 2>/dev/null
-printf 'head' | dd of=${shQuote(`${root}/sparse.bin`)} bs=1 seek=0 conv=notrunc 2>/dev/null
-printf 'tail' | dd of=${shQuote(`${root}/sparse.bin`)} bs=1 seek=$(( ${SPARSE_SIZE} - 4 )) conv=notrunc 2>/dev/null`
+mkdir -p ${shQuote(keep)} ${shQuote(`${keep}/dir`)} ${shQuote(`${root}/skip`)}
+printf 'acl file\\n' > ${shQuote(`${keep}/file.txt`)}
+chmod 640 ${shQuote(`${keep}/file.txt`)}
+setfacl -m u:12345:rw- -m g:23456:r-- ${shQuote(`${keep}/file.txt`)}
+printf 'inside\\n' > ${shQuote(`${keep}/dir/inner.txt`)}
+chmod 750 ${shQuote(`${keep}/dir`)}
+setfacl -m d:u:12345:r-x ${shQuote(`${keep}/dir`)}
+printf 'hard\\n' > ${shQuote(`${keep}/hard-a.txt`)}
+ln ${shQuote(`${keep}/hard-a.txt`)} ${shQuote(`${keep}/hard-b.txt`)}
+printf 'owned\\n' > ${shQuote(`${keep}/owned.txt`)}
+chown 12345:23456 ${shQuote(`${keep}/owned.txt`)}
+printf 'selected plain\\n' > ${shQuote(`${keep}/plain.txt`)}
+setfattr -n ${ACL_KEY} -v ${ACL_VALUE} ${shQuote(`${keep}/file.txt`)}
+dd if=/dev/zero of=${shQuote(`${keep}/sparse.bin`)} bs=1 count=0 seek=${SPARSE_SIZE} 2>/dev/null
+printf 'head' | dd of=${shQuote(`${keep}/sparse.bin`)} bs=1 seek=0 conv=notrunc 2>/dev/null
+printf 'tail' | dd of=${shQuote(`${keep}/sparse.bin`)} bs=1 seek=$(( ${SPARSE_SIZE} - 4 )) conv=notrunc 2>/dev/null
+printf 'skip me\\n' > ${shQuote(`${root}/skip/other.txt`)}`
   );
 }
 
@@ -71,9 +77,11 @@ async function assertTreeMetadata(service: string, root: string): Promise<void> 
   const fileAcl = await aclText(service, `${root}/file.txt`);
   expect(fileAcl, `access ACL on ${root}/file.txt:\n${fileAcl}`).toContain('user:12345:rw-');
   expect(fileAcl).toContain('group:23456:r--');
+  expect((await statPath(service, `${root}/file.txt`)).mode).toBe('640');
   // Default ACL on dir.
   const dirAcl = await aclText(service, `${root}/dir`);
   expect(dirAcl, `default ACL on ${root}/dir:\n${dirAcl}`).toContain('default:user:12345:r-x');
+  expect((await statPath(service, `${root}/dir`)).mode).toBe('750');
   // User xattr.
   expect(await xattrValue(service, `${root}/file.txt`, ACL_KEY)).toBe(ACL_VALUE);
   // Hard links.
@@ -126,22 +134,26 @@ afterAll(async () => {
 
 describe('144 ACL and xattr preservation', () => {
   test(
-    'ACLs and xattrs survive server→local→server and server→server direct',
+    'ACLs and xattrs survive server→local→server, server→server direct and a selective restore',
     async () => {
       const id = uniqueSuffix();
       const source = `/data/acl-src-${id}`;
       const localDest = `/backups/acl-local-${id}`;
       const restoredOnB = `/data/acl-restored-${id}`;
+      const restoredOnA = `/data/acl-restored-src-${id}`;
       const directDest = `/data/acl-direct-${id}`;
+      const selectiveRestored = `/data/acl-selective-${id}`;
       cleanup.push(
         { service: SERVICES.sshA, path: source },
         { service: SERVICES.lb, path: localDest },
         { service: SERVICES.sshB, path: restoredOnB },
-        { service: SERVICES.sshB, path: directDest }
+        { service: SERVICES.sshA, path: restoredOnA },
+        { service: SERVICES.sshB, path: directDest },
+        { service: SERVICES.sshB, path: selectiveRestored }
       );
 
       await createAclSource(source);
-      await assertTreeMetadata(SERVICES.sshA, source);
+      await assertTreeMetadata(SERVICES.sshA, `${source}/keep`);
 
       // --- server→local ----------------------------------------------------
       const localConfig = await lb.createBackup({
@@ -159,11 +171,13 @@ describe('144 ACL and xattr preservation', () => {
 
       const validate = await lb.post<{
         ok: boolean;
-        checks: Array<{ id: string; status: string; message: string }>;
+        checks: Array<{ id: string; label: string; status: string; message: string }>;
       }>(`/api/backups/${localConfig.id}/validate`);
       expect(validate.data.ok).toBe(true);
       const metadataCheck = validate.data.checks.find((check) => check.id === 'preserve-metadata');
-      expect(metadataCheck?.status).toBe('pass');
+      expect(metadataCheck, JSON.stringify(validate.data.checks)).toBeDefined();
+      expect(metadataCheck!.status).toBe('pass');
+      expect(metadataCheck!.message).toContain('rsync supports ACLs and xattrs on all endpoints');
 
       const localRun = await lb.runBackupToCompletion(localConfig.id, {
         timeoutMs: RUN_TIMEOUT_MS,
@@ -171,19 +185,30 @@ describe('144 ACL and xattr preservation', () => {
       expect(localRun.status).toBe('success');
       expect(localRun.artifactPath).toBe(localDest);
 
-      // The local destination in `lb` kept the xattr and the POSIX ACL xattr.
-      expect(await readXattrInLb(`${localDest}/file.txt`, ACL_KEY)).toBe(ACL_VALUE);
-      const aclHex = await readXattrHexInLb(`${localDest}/file.txt`, 'system.posix_acl_access');
+      // The local destination in `lb` kept the xattrs, ACLs and metadata.
+      expect(await readXattrInLb(`${localDest}/keep/file.txt`, ACL_KEY)).toBe(ACL_VALUE);
+      const aclHex = await readXattrHexInLb(
+        `${localDest}/keep/file.txt`,
+        'system.posix_acl_access'
+      );
       expect(aclHex, 'system.posix_acl_access missing on lb local destination').toBeTruthy();
       expect(aclHex!.startsWith('02000000')).toBe(true);
       const dirAclHex = await readXattrHexInLb(
-        `${localDest}/dir`,
+        `${localDest}/keep/dir`,
         'system.posix_acl_default'
       );
       expect(dirAclHex, 'system.posix_acl_default missing on lb local destination').toBeTruthy();
-      const localHardA = await statPath(SERVICES.lb, `${localDest}/hard-a.txt`);
-      const localHardB = await statPath(SERVICES.lb, `${localDest}/hard-b.txt`);
+      const localHardA = await statPath(SERVICES.lb, `${localDest}/keep/hard-a.txt`);
+      const localHardB = await statPath(SERVICES.lb, `${localDest}/keep/hard-b.txt`);
       expect(localHardA.ino).toBe(localHardB.ino);
+      expect(localHardA.links).toBe(2);
+      const localSparse = await statPath(SERVICES.lb, `${localDest}/keep/sparse.bin`);
+      expect(localSparse.size).toBe(SPARSE_SIZE);
+      expect(localSparse.blocks * 512).toBeLessThan(SPARSE_SIZE / 2);
+      const localOwned = await statPath(SERVICES.lb, `${localDest}/keep/owned.txt`);
+      expect(localOwned.uid).toBe('12345');
+      expect(localOwned.gid).toBe('23456');
+      expect((await statPath(SERVICES.lb, `${localDest}/keep/file.txt`)).mode).toBe('640');
 
       // --- restore local→server (ssh-b) ------------------------------------
       const restore = await lb.restore(localRun.id, {
@@ -192,8 +217,21 @@ describe('144 ACL and xattr preservation', () => {
         allowRetarget: true,
       });
       expect(restore.success).toBe(true);
+      expect(restore.targetPath).toBe(restoredOnB);
+      expect(restore.log ?? '').toContain('Restore completed successfully.');
       expect(await pathExistsInService(SERVICES.sshB, restoredOnB)).toBe(true);
-      await assertTreeMetadata(SERVICES.sshB, restoredOnB);
+      await assertTreeMetadata(SERVICES.sshB, `${restoredOnB}/keep`);
+
+      // --- restore local→server (back to ssh-a) -----------------------------
+      const restoreHome = await lb.restore(localRun.id, {
+        targetPath: restoredOnA,
+        targetServerId: src.serverId,
+        allowRetarget: true,
+      });
+      expect(restoreHome.success).toBe(true);
+      expect(restoreHome.targetPath).toBe(restoredOnA);
+      expect(restoreHome.log ?? '').toContain('Restore completed successfully.');
+      await assertTreeMetadata(SERVICES.sshA, `${restoredOnA}/keep`);
 
       // --- server→server direct --------------------------------------------
       const directConfig = await lb.createBackup({
@@ -218,7 +256,32 @@ describe('144 ACL and xattr preservation', () => {
       const log = directRun.logOutput ?? '';
       expect(log).toMatch(/Transfer mode: (?:ephemeral \(direct source→dest\)|direct)/);
       expect(log).not.toContain('Transfer mode: relay');
-      await assertTreeMetadata(SERVICES.sshB, directDest);
+      await assertTreeMetadata(SERVICES.sshB, `${directDest}/keep`);
+
+      // --- selective restore with metadata (keep/ only, skip/ left out) -----
+      const selective = await lb.restore(directRun.id, {
+        includePaths: ['keep'],
+        targetServerId: dst.serverId,
+        targetPath: selectiveRestored,
+        allowRetarget: true,
+      });
+      expect(selective.success).toBe(true);
+      expect(selective.targetPath).toBe(selectiveRestored);
+      expect(selective.log ?? '').toContain('Restore completed successfully.');
+      expect(await pathExistsInService(SERVICES.sshB, `${selectiveRestored}/keep`)).toBe(true);
+      expect(await pathExistsInService(SERVICES.sshB, `${selectiveRestored}/skip`)).toBe(false);
+      expect(
+        await pathExistsInService(SERVICES.sshB, `${selectiveRestored}/skip/other.txt`)
+      ).toBe(false);
+      expect(
+        (
+          await execInService(
+            SERVICES.sshB,
+            `cat ${shQuote(`${selectiveRestored}/keep/plain.txt`)}`
+          )
+        ).stdout
+      ).toBe('selected plain\n');
+      await assertTreeMetadata(SERVICES.sshB, `${selectiveRestored}/keep`);
     },
     TEST_TIMEOUT_MS
   );

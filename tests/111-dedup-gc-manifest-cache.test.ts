@@ -1,17 +1,23 @@
 /**
- * 111 — Chunk GC on deduplicated S3/SSH destinations reads retained manifests'
- * chunk ids from a local binary cache
- * (`/app/data/cache/dedup-index/<configId>/<hash>/manifests/`).
+ * 111 — Dedup index + manifest caches on S3/SSH destinations
+ * (`/app/data/cache/dedup-index/<configId>/<hash>/`).
  *
- * For an encrypted S3 destination and a plain SSH destination, both versioned
- * with count retention 3, five runs (one change before each):
- * - run N's GC downloads only the new run's manifest and takes the N-1 older
- *   ones from the cache (`manifests read: 1 downloaded (…), N-1 from cache`);
+ * For an encrypted versioned S3 destination and a versioned SSH destination,
+ * both with count retention 3, five runs (one change before each):
+ * - run 1 landing downloads nothing (empty store) and writes its indexes
+ *   through (`Index cache: 0 indexes (0 cached, 0 downloaded, 0 pruned)`);
+ * - run 2 landing serves every old index from the cache
+ *   (`Index cache: N indexes (N cached, 0 downloaded, 0 pruned)`), GC logs its
+ *   cache line, and run N's GC downloads only the new run's manifest, taking
+ *   the N-1 older ones from the cache
+ *   (`manifests read: 1 downloaded (…), N-1 from cache`);
  * - run 4 deletes the oldest version through retention: its cache entry is
  *   pruned (`1 pruned`) and the cache holds exactly 3 entries again;
  * - a corrupted cache entry (run 4's) is dropped and re-read on run 5
  *   (`re-read after a bad cached copy`, 2 downloaded) and the run succeeds;
- * - restoring run 5 is byte-exact.
+ * - restoring run 5 plans from the index cache (`0 downloaded`, >0 cached) and
+ *   is byte-exact;
+ * - deleting the backup removes its cache dir.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { compareManifests } from '../src/lib/assert';
@@ -29,6 +35,8 @@ import {
 const CACHE_ROOT = '/app/data/cache/dedup-index';
 const KEEP = 3;
 const SCENARIO_TIMEOUT_MS = 900_000;
+const INDEX_CACHE_RE =
+  /Index cache: (\d+) indexes \((\d+) cached, (\d+) downloaded, (\d+) pruned/;
 const GC_LINE_RE =
   /manifests read: (\d+) downloaded \(([^)]*)\), (\d+) from cache \(([^)]*?) not downloaded(?:, (\d+) pruned)?(?:, (\d+) re-read after a bad cached copy)?\)/;
 
@@ -88,6 +96,28 @@ function gcManifestStats(run: HistoryEntry, label: string): GcManifestStats {
   };
 }
 
+function indexCacheLine(
+  log: string,
+  label: string
+): { listed: number; cached: number; downloaded: number; pruned: number } {
+  const match = INDEX_CACHE_RE.exec(log);
+  expect(match, `${label}: index cache line in log:\n${log.slice(-4000)}`).not.toBeNull();
+  return {
+    listed: Number(match![1]),
+    cached: Number(match![2]),
+    downloaded: Number(match![3]),
+    pruned: Number(match![4]),
+  };
+}
+
+async function cacheDirFiles(configId: string): Promise<string[]> {
+  const result = await execInService(
+    SERVICES.lb,
+    `if [ -d ${shQuote(`${CACHE_ROOT}/${configId}`)} ]; then find ${shQuote(`${CACHE_ROOT}/${configId}`)} -type f; fi`
+  );
+  return result.stdout.split('\n').filter(Boolean);
+}
+
 /** Manifest cache entries of a config (one destination → one hash dir). */
 async function manifestCacheEntries(configId: string): Promise<string[]> {
   const dir = `${CACHE_ROOT}/${configId}`;
@@ -132,6 +162,18 @@ async function scenario(kind: 's3' | 'server') {
   const entriesByRun: string[][] = [];
   for (let n = 1; n <= KEEP; n += 1) {
     const run = await runOnce(n);
+    if (n === 1) {
+      const first = indexCacheLine(run.logOutput ?? '', `${kind} run 1 landing`);
+      expect(first).toMatchObject({ listed: 0, cached: 0, downloaded: 0 });
+      // Run 1's indexes were written through (and adopted by its own GC pass).
+      expect((await cacheDirFiles(config.id)).length).toBeGreaterThan(1);
+    }
+    if (n === 2) {
+      const second = indexCacheLine(run.logOutput ?? '', `${kind} run 2 landing`);
+      expect(second.listed).toBeGreaterThan(0);
+      expect(second.cached).toBe(second.listed);
+      expect(second.downloaded).toBe(0);
+    }
     const stats = gcManifestStats(run, `${kind} run ${n}`);
     expect(stats, `${kind} run ${n}: ${stats.line}`).toMatchObject({
       downloaded: 1,
@@ -185,10 +227,17 @@ async function scenario(kind: 's3' | 'server') {
     { confirm: true, targetPath: restored, allowRetarget: true }
   )).data;
   expect(restore.success).toBe(true);
+  expect(restore.restoreId, 'restore id in the wait=1 response').toBeTruthy();
+  const restoreDetail = await lb.get<{ logOutput?: string }>(`/api/restores/${restore.restoreId}`);
+  const restoreLine = indexCacheLine(restoreDetail.data.logOutput ?? '', `${kind} restore`);
+  expect(restoreLine.downloaded).toBe(0);
+  expect(restoreLine.cached).toBeGreaterThan(0);
   compareManifests(after5Manifest, await manifest(SERVICES.lb, restored), `${kind} restore of run 5`);
 
+  expect((await cacheDirFiles(config.id)).length).toBeGreaterThan(0);
   await lb.del(`/api/backups/${config.id}`);
   configIds.splice(configIds.indexOf(config.id), 1);
+  expect(await cacheDirFiles(config.id)).toEqual([]);
   expect(await manifestCacheEntries(config.id)).toEqual([]);
 }
 

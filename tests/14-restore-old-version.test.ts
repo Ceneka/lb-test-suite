@@ -1,9 +1,10 @@
 /**
  * P1-06 — Restore an old version after several newer ones.
  *
- * Three distinct versioned runs (v1, v2, v3), then the original source tree is
- * deleted and the *v1* history is restored onto the original path. The restored
- * tree must be exactly v1: v2/v3 files absent, v1 content back.
+ * Three distinct versioned runs (v1, v2, v3). The *v1* history is restored to
+ * a new target while the source still holds v3, then the original source tree
+ * is deleted and v1 is restored onto the original path. The restored tree must
+ * be exactly v1: v2/v3 files absent, v1 content back.
  */
 import { beforeAll, describe, expect, test } from 'bun:test';
 import { compareManifests } from '../src/lib/assert';
@@ -75,6 +76,20 @@ describe('14 restore an old version onto the deleted original', () => {
       for (const artifact of [artifact1, artifactPathOf(run2), artifact3]) {
         expect(await pathExists(SERVICES.lb, artifact)).toBe(true);
       }
+
+      // Restore v1 to another target while the source still holds v3.
+      const retargeted = `/data/oldver-v1-retarget-${id}`;
+      const restoreOld = await lb.restore(run1.id, {
+        targetPath: retargeted,
+        allowRetarget: true,
+      });
+      expect(restoreOld.success).toBe(true);
+      expect(restoreOld.targetPath).toBe(retargeted);
+      compareManifests(
+        v1,
+        await manifest(SERVICES.lb, retargeted),
+        `retargeted v1 tree ${retargeted} vs original v1 source ${source}`
+      );
 
       // The restore target defaults to the original source path.
       const run1Detail = await lb.getHistory(run1.id);

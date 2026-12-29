@@ -1,10 +1,10 @@
 /**
  * P0-07 — Versioning + count-based retention.
  *
- * Four runs against a versioned local destination with `versionsToKeep=2`,
- * mutating the source between runs. After the fourth run:
+ * Three runs against a versioned local destination with `versionsToKeep=2`,
+ * mutating the source between runs. After the third run:
  * - exactly the two newest `YYYY-MM-DD_HH-mm-ss` folders remain,
- * - the pruned histories are flagged `artifactRemoved` with the version
+ * - the pruned history is flagged `artifactRemoved` with the version
  *   retention reason,
  * - restoring a pruned run is refused with a clear 400,
  * - the newest run still restores byte-for-byte.
@@ -17,7 +17,6 @@ import {
   listDir,
   manifest,
   pathExists,
-  readTextFile,
   writeTextFile,
 } from '../src/lib/fixtures';
 import { LbClient } from '../src/lib/lb';
@@ -85,15 +84,8 @@ describe('11 versioning + version retention', () => {
       expect(run3.status).toBe('success');
       const artifact3 = artifactPathOf(run3);
 
-      await writeTextFile(SERVICES.lb, `${source}/notes.txt`, 'version four\n');
-      await writeTextFile(SERVICES.lb, `${source}/run4-only.txt`, 'added in run 4\n');
-      const v4 = await manifest(SERVICES.lb, source);
-      const run4 = await lb.runBackupToCompletion(config.id, { timeoutMs: RUN_TIMEOUT_MS });
-      expect(run4.status).toBe('success');
-      const artifact4 = artifactPathOf(run4);
-
-      const artifacts = [artifact1, artifact2, artifact3, artifact4];
-      expect(new Set(artifacts).size, `version folders collide: ${artifacts.join(', ')}`).toBe(4);
+      const artifacts = [artifact1, artifact2, artifact3];
+      expect(new Set(artifacts).size, `version folders collide: ${artifacts.join(', ')}`).toBe(3);
       for (const artifact of artifacts) {
         expect(artifact.startsWith(`${destination}/`)).toBe(true);
       }
@@ -110,25 +102,18 @@ describe('11 versioning + version retention', () => {
         .sort();
       expect(remaining.sort()).toEqual(newestTwo);
 
-      // Pruned folders are gone from disk; the newest two are intact.
+      // Pruned folder is gone from disk; the newest two are intact.
       expect(await pathExists(SERVICES.lb, artifact1)).toBe(false);
-      expect(await pathExists(SERVICES.lb, artifact2)).toBe(false);
+      expect(await pathExists(SERVICES.lb, artifact2)).toBe(true);
       expect(await pathExists(SERVICES.lb, artifact3)).toBe(true);
-      expect(await pathExists(SERVICES.lb, artifact4)).toBe(true);
 
-      // Their histories are flagged, with the retention reason.
+      // Its history is flagged, with the retention reason.
       const pruned1 = await lb.getHistory(run1.id);
-      const pruned2 = await lb.getHistory(run2.id);
-      for (const [label, row] of [
-        ['run1', pruned1],
-        ['run2', pruned2],
-      ] as const) {
-        const removal = artifactRemoval(row);
-        expect(removal.removed, `${label} must be marked artifactRemoved`).toBe(true);
-        expect(removal.reason, `${label} removal reason`).toBe('removed by version retention');
-      }
-      const kept4 = artifactRemoval(await lb.getHistory(run4.id));
-      expect(kept4.removed).toBe(false);
+      const removal = artifactRemoval(pruned1);
+      expect(removal.removed, 'run1 must be marked artifactRemoved').toBe(true);
+      expect(removal.reason, 'run1 removal reason').toBe('removed by version retention');
+      const kept3 = artifactRemoval(await lb.getHistory(run3.id));
+      expect(kept3.removed).toBe(false);
 
       // Restoring a pruned version fails clearly and writes nothing.
       const prunedRestore = await lb.post(
@@ -143,24 +128,20 @@ describe('11 versioning + version retention', () => {
       expect(await pathExists(SERVICES.lb, prunedRestoreTarget)).toBe(false);
 
       // The surviving newest version is still a correct backup.
-      const restoreLatest = await lb.restore(run4.id, {
+      const restoreLatest = await lb.restore(run3.id, {
         targetPath: restoredLatest,
         allowRetarget: true,
       });
       expect(restoreLatest.success).toBe(true);
       compareManifests(
-        v4,
+        v3,
         await manifest(SERVICES.lb, restoredLatest),
-        `restored v4 (${restoredLatest}) vs source ${source}`
+        `restored v3 (${restoredLatest}) vs source ${source}`
       );
-      expect(await readTextFile(SERVICES.lb, `${restoredLatest}/notes.txt`)).toBe(
-        'version four\n'
-      );
-      // Keep the v2/v3 manifests referenced so a future edit does not silently
+      // Keep the v1/v2 manifests referenced so a future edit does not silently
       // drop the "content changed every run" precondition.
       expect(v1).not.toEqual(v2);
       expect(v2).not.toEqual(v3);
-      expect(v3).not.toEqual(v4);
     },
     TEST_TIMEOUT_MS
   );

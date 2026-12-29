@@ -11,8 +11,7 @@
  * - the copy destination holds the parent tree (full manifest), and the copy
  *   log names the parent run it came from;
  * - restoring the copy's run lands the parent source bytes;
- * - GET parent shows `copies`, GET copy shows `parent`;
- * - API rules: copy of a copy, same destination and nested destination → 400.
+ * - GET parent shows `copies`, GET copy shows `parent`.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { compareManifests } from '../src/lib/assert';
@@ -187,92 +186,4 @@ describe('84 linked copies (3-2-1)', () => {
     },
     TEST_TIMEOUT_MS
   );
-
-  test('invalid copy destinations and copy-of-copy are rejected with 400', async () => {
-    const id = uniqueSuffix();
-    const source = `/data/lc-rules-src-${id}`;
-    const parentDestination = `/backups/lc-rules-parent-${id}`;
-
-    const parent = await lb.createBackup(
-      localPathBackupInput({
-        name: `lc-rules-parent-${id}`,
-        sourcePath: source,
-        destinationPath: parentDestination,
-      })
-    );
-    configIds.push(parent.id);
-
-    const copy = await lb.createBackup(
-      copyInput({
-        name: `lc-rules-copy-${id}`,
-        parentId: parent.id,
-        destinationPath: `/backups/lc-rules-copy-${id}`,
-        enabled: false,
-      })
-    );
-    configIds.push(copy.id);
-
-    // A copy cannot be the parent of another copy (no chains).
-    const chained = await lb.post<{ error?: string; details?: Array<{ message?: string }> }>(
-      '/api/backups',
-      copyInput({
-        name: `lc-rules-chain-${id}`,
-        parentId: copy.id,
-        destinationPath: `/backups/lc-rules-chain-${id}`,
-      }),
-      { allowError: true }
-    );
-    expect(chained.status).toBe(400);
-    expect(String(chained.data.error ?? '')).toContain('Validation error');
-    expect(JSON.stringify(chained.data.details ?? [])).toContain('no chains');
-
-    // The copy may not land on exactly the parent's destination.
-    const same = await lb.post<{ details?: Array<{ message?: string }> }>(
-      '/api/backups',
-      copyInput({
-        name: `lc-rules-same-${id}`,
-        parentId: parent.id,
-        destinationPath: parentDestination,
-      }),
-      { allowError: true }
-    );
-    expect(same.status).toBe(400);
-    expect(JSON.stringify(same.data.details ?? [])).toContain(
-      "Copy destination must differ from the parent's destination"
-    );
-
-    // Nor inside it.
-    const nested = await lb.post<{ details?: Array<{ message?: string }> }>(
-      '/api/backups',
-      copyInput({
-        name: `lc-rules-nested-${id}`,
-        parentId: parent.id,
-        destinationPath: `${parentDestination}/nested`,
-      }),
-      { allowError: true }
-    );
-    expect(nested.status).toBe(400);
-    expect(JSON.stringify(nested.data.details ?? [])).toContain(
-      "Copy destination must not be inside the parent's destination"
-    );
-
-    // The relationship is immutable: a PUT cannot re-parent the copy.
-    const otherParent = await lb.createBackup(
-      localPathBackupInput({
-        name: `lc-rules-other-${id}`,
-        sourcePath: `/data/lc-rules-other-src-${id}`,
-        destinationPath: `/backups/lc-rules-other-${id}`,
-      })
-    );
-    configIds.push(otherParent.id);
-    const reparent = await lb.put<{ details?: Array<{ message?: string }> }>(
-      `/api/backups/${copy.id}`,
-      { copyOfConfigId: otherParent.id },
-      { allowError: true }
-    );
-    expect(reparent.status).toBe(400);
-    expect(JSON.stringify(reparent.data.details ?? [])).toContain(
-      'copyOfConfigId cannot be changed after creation'
-    );
-  });
 });

@@ -219,7 +219,8 @@ ln -s ${shQuote(`${victim}/notes.txt`)} ${shQuote(`${root}/notes.txt`)}`
 });
 
 describe('151 restores repair', () => {
-  for (const host of [LB, 'ssh-a', 'ssh-norsync']) {
+  // Local repair is covered by the product's path-run-rules.test.ts.
+  for (const host of ['ssh-a', 'ssh-norsync']) {
     test(
       `${host}: files damaged with the same size and mtime come back`,
       async () => {
@@ -381,11 +382,11 @@ describe('151 destination inside the source', () => {
 });
 
 describe('151 a source that is one file', () => {
+  // Local-to-local is unit-tested (path-run-rules.test.ts); keep S3, one
+  // rsync server and the server without rsync.
   const cases: Array<[string, string]> = [
-    [LB, LB],
     [LB, 'ssh-b'],
     [LB, 's3'],
-    ['ssh-a', LB],
     ['ssh-norsync', LB],
   ];
   for (const [from, to] of cases) {
