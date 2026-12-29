@@ -200,6 +200,68 @@ Paths are relative to the LazyBackup repo.
   checks no dump SQL/raw bytes in a local native log; the main retention test
   uses the server-source streaming path to verify the skip line).
 
+### B10. Two S3 profiles (or servers) for the same storage are treated as different destinations
+
+- **Status:** open, found on v0.11.0 (2026-12-29). `tests/160-destination-overlap.test.ts` (a).
+- **Severity:** high. A successful backup disappears without a warning.
+- **What happens:** the duplicate-destination guard compares the profile id, not
+  endpoint + bucket (`src/lib/backup/destination.ts:217-219`). Two backups can
+  share one versioned prefix, and the retention of one deletes the versions of
+  the other (`src/lib/backup/retention-apply.ts:108`). The deleted run still
+  reads as a success. Two server entries for one host use the same rule (read
+  in the code, not tested).
+
+### B11. A mirror with deletes wipes another backup stored inside its destination
+
+- **Status:** open, found on v0.11.0. `tests/160-destination-overlap.test.ts` (b).
+- **Severity:** high. Same silent loss as B10.
+- **What happens:** nested destinations only get a warning in the form.
+  `deleteExtraneous` protects this backup's own runs
+  (`src/lib/backup/mirror-protection.ts:105`), so it deletes `<x>/db` when
+  another backup lives there.
+
+### B12. A source with only skipped symlinks passes the empty-source guard
+
+- **Status:** open, found on v0.11.0. `tests/160-destination-overlap.test.ts` (c).
+- **Severity:** high with `deleteExtraneous`: the mirror ends up empty and the
+  run is a success.
+- **What happens:** the guard counts any symlink as content
+  (`src/lib/backup/empty-source-guard.ts:84`), but rsync `--safe-links` skips
+  links that point outside the source.
+
+### B13. Moving the timezone west makes retention delete the newest versions
+
+- **Status:** open, found on v0.11.0. `tests/160-destination-overlap.test.ts` (d).
+- **Severity:** medium. Needs a timezone change; lasts as many hours as the shift.
+- **What happens:** versions are ordered by folder name, in local time
+  (`src/lib/backup/version-dirs.ts:181-186`). New folders sort before older
+  ones, and only the one just written is protected.
+
+### B14. A new recovery key does not open unchanged backups for up to 7 days
+
+- **Status:** open, found on v0.11.0. `tests/161-key-and-skip.test.ts` (a).
+- **Severity:** high for disaster recovery.
+- **What happens:** the unchanged-upload skip compares content, not recipients
+  (`src/lib/backup/unchanged-skip.ts:106-146`). After adding a recovery
+  recipient, the next run succeeds but reuses the old object, which the new key
+  cannot decrypt.
+
+### B15. Docker volume restore changes owners with a uid or gid above 16777215
+
+- **Status:** open, found on v0.11.0. `tests/162-restore-shapes.test.ts` (b).
+- **Severity:** medium. Common ids in OpenShift and Active Directory setups.
+- **What happens:** the archive is right, but BusyBox tar keeps only the low 24
+  bits when extracting (`src/lib/docker/volumes.ts:228`): 1000660000 comes back
+  as 10804256.
+
+### B16. Restoring a Git mirror over another one mixes their refs
+
+- **Status:** open, found on v0.11.0. `tests/162-restore-shapes.test.ts` (e).
+- **Severity:** medium. The restore succeeds but branches point at the other run.
+- **What happens:** the archive is extracted over the existing `mirror.git`
+  (`src/lib/backup/index.ts:7088-7095`), and leftover loose refs win over the
+  restored `packed-refs`.
+
 ## Needs attention
 
 ### A13. A tick due for verify and restore test on the same config starts only the verify (hourly delay)
