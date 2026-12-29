@@ -359,7 +359,7 @@ export async function restartLbService(timeoutMs = 180_000): Promise<LbClient> {
     } catch (error) {
       lastError = error;
     }
-    await sleep(500);
+    await sleep(200);
   }
   if (!baseUrl) {
     throw new Error(`lb did not become healthy after restart: ${String(lastError)}`);
@@ -377,7 +377,7 @@ export async function restartLbService(timeoutMs = 180_000): Promise<LbClient> {
     } catch (error) {
       lastError = error;
     }
-    await sleep(500);
+    await sleep(200);
   }
   if (!healthy) {
     throw new Error(`Timed out waiting for ${baseUrl}/api/health: ${String(lastError)}`);

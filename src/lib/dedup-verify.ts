@@ -121,7 +121,7 @@ export async function waitFor<T>(
   options: { timeoutMs?: number; intervalMs?: number; label: string }
 ): Promise<T> {
   const timeoutMs = options.timeoutMs ?? 60_000;
-  const intervalMs = options.intervalMs ?? 500;
+  const intervalMs = options.intervalMs ?? 200;
   const deadline = Date.now() + timeoutMs;
   let last: unknown;
   while (Date.now() < deadline) {
@@ -176,7 +176,7 @@ export async function waitForVerifyRun(
       const detail = await getVerifyRun(lb, verifyId);
       return detail.status === 'running' || detail.status === 'waiting' ? null : detail;
     },
-    { timeoutMs, intervalMs: 500, label: `verification ${verifyId} to finish` }
+    { timeoutMs, intervalMs: 200, label: `verification ${verifyId} to finish` }
   );
 }
 
@@ -266,7 +266,7 @@ export async function waitForAfterRunVerify(
     },
     {
       timeoutMs: options.timeoutMs ?? 120_000,
-      intervalMs: 500,
+      intervalMs: 200,
       label: `after-run verification of ${configId}`,
     }
   );
@@ -308,7 +308,7 @@ export async function waitForHistoryDamage(
       const damage = row.artifactDamage ?? null;
       return predicate(damage) ? row : null;
     },
-    { timeoutMs, intervalMs: 500, label }
+    { timeoutMs, intervalMs: 200, label }
   );
 }
 

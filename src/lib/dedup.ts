@@ -289,7 +289,7 @@ export async function restoreFromPeerDedupWithRecall(options: {
     } catch (error) {
       lastSync = error instanceof Error ? error.message : String(error);
     }
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await new Promise((resolve) => setTimeout(resolve, 200));
     const retry = await options.client.post<Record<string, unknown>>(path, body, {
       allowError: true,
     });

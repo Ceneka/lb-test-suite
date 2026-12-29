@@ -156,7 +156,7 @@ export async function waitForRelInstance(
       return new LbClient(url);
     } catch (error) {
       lastError = error;
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await new Promise((resolve) => setTimeout(resolve, 200));
     }
   }
   throw new Error(`Reliability instance ${service} did not become healthy: ${String(lastError)}`);

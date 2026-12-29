@@ -268,7 +268,7 @@ export async function waitForDelivery(options: {
     }
     if (!last.mailboxPending && state === 'stored') return last;
 
-    if (Date.now() - lastSyncAt > 1_000) {
+    if (Date.now() - lastSyncAt > 500) {
       lastSyncAt = Date.now();
       try {
         const synced = await syncNow(options.peerClient, options.friendPeerId);
@@ -333,7 +333,7 @@ export async function restoreFromPeerWithRecall(options: {
   let lastSyncNote = '';
   let lastSyncAt = 0;
   while (Date.now() < deadline) {
-    if (Date.now() - lastSyncAt > 1_000) {
+    if (Date.now() - lastSyncAt > 500) {
       lastSyncAt = Date.now();
       try {
         const synced = await syncNow(options.peerClient, options.friendPeerId);
@@ -342,7 +342,7 @@ export async function restoreFromPeerWithRecall(options: {
         lastSyncNote = error instanceof Error ? error.message : String(error);
       }
     }
-    await sleep(500);
+    await sleep(200);
 
     const retry = await options.client.post<RestoreResponse>(path, body, { allowError: true });
     lastText = retry.text;

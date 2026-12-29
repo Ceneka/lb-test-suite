@@ -375,7 +375,7 @@ export async function waitForRunOutcome(
   while (Date.now() < deadline) {
     last = await lb.getHistory(historyId);
     if (last.status !== 'running') return last;
-    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    await new Promise((resolve) => setTimeout(resolve, 200));
   }
   throw new Error(
     `Run ${historyId} still running after ${timeoutMs}ms (last: ${last?.status ?? 'unknown'})`

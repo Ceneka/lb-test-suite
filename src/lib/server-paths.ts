@@ -176,7 +176,7 @@ export async function waitForRunOutcome(
   while (Date.now() < deadline) {
     last = await lb.getHistory(historyId);
     if (last.status === 'success' || last.status === 'failed') return last;
-    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    await new Promise((resolve) => setTimeout(resolve, 200));
   }
   throw new Error(
     `Run ${historyId} did not finish within ${timeoutMs}ms ` +

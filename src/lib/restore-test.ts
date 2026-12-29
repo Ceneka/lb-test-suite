@@ -67,7 +67,7 @@ export async function waitFor<T>(
   options: { timeoutMs?: number; intervalMs?: number; label: string }
 ): Promise<T> {
   const timeoutMs = options.timeoutMs ?? 60_000;
-  const intervalMs = options.intervalMs ?? 500;
+  const intervalMs = options.intervalMs ?? 200;
   const deadline = Date.now() + timeoutMs;
   let lastError: unknown;
   while (Date.now() < deadline) {
@@ -126,7 +126,7 @@ export async function waitForRestoreTestRun(
       const row = await getRestoreTestRun(lb, verifyId);
       return row.status === 'running' ? null : row;
     },
-    { timeoutMs, intervalMs: 500, label: `restore test ${verifyId} to finish` }
+    { timeoutMs, intervalMs: 200, label: `restore test ${verifyId} to finish` }
   );
 }
 

@@ -274,7 +274,7 @@ export async function waitForMinio(timeoutMs = 90_000): Promise<void> {
       allowFailure: true,
     });
     if (last.code === 0) return;
-    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    await new Promise((resolve) => setTimeout(resolve, 200));
   }
   throw new Error(
     `MinIO did not come back within ${timeoutMs}ms.\n${last?.output?.trim() ?? '(no output)'}`

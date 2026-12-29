@@ -381,7 +381,7 @@ export async function waitForRunTerminal(
   options: { timeoutMs?: number; intervalMs?: number } = {}
 ): Promise<HistoryEntry> {
   const timeoutMs = options.timeoutMs ?? 240_000;
-  const intervalMs = options.intervalMs ?? 1_000;
+  const intervalMs = options.intervalMs ?? 200;
   const deadline = Date.now() + timeoutMs;
   let last: HistoryEntry | null = null;
   while (Date.now() < deadline) {
