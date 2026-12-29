@@ -52,6 +52,7 @@ ln ${shQuote(`${keep}/hard-a.txt`)} ${shQuote(`${keep}/hard-b.txt`)}
 printf 'owned\\n' > ${shQuote(`${keep}/owned.txt`)}
 chown 12345:23456 ${shQuote(`${keep}/owned.txt`)}
 printf 'selected plain\\n' > ${shQuote(`${keep}/plain.txt`)}
+chmod 640 ${shQuote(`${keep}/plain.txt`)}
 setfattr -n ${ACL_KEY} -v ${ACL_VALUE} ${shQuote(`${keep}/file.txt`)}
 dd if=/dev/zero of=${shQuote(`${keep}/sparse.bin`)} bs=1 count=0 seek=${SPARSE_SIZE} 2>/dev/null
 printf 'head' | dd of=${shQuote(`${keep}/sparse.bin`)} bs=1 seek=0 conv=notrunc 2>/dev/null
@@ -77,7 +78,9 @@ async function assertTreeMetadata(service: string, root: string): Promise<void> 
   const fileAcl = await aclText(service, `${root}/file.txt`);
   expect(fileAcl, `access ACL on ${root}/file.txt:\n${fileAcl}`).toContain('user:12345:rw-');
   expect(fileAcl).toContain('group:23456:r--');
-  expect((await statPath(service, `${root}/file.txt`)).mode).toBe('640');
+  // With an ACL the group bits show the mask, which `user:12345:rw-` widens.
+  expect((await statPath(service, `${root}/file.txt`)).mode).toBe('660');
+  expect((await statPath(service, `${root}/plain.txt`)).mode).toBe('640');
   // Default ACL on dir.
   const dirAcl = await aclText(service, `${root}/dir`);
   expect(dirAcl, `default ACL on ${root}/dir:\n${dirAcl}`).toContain('default:user:12345:r-x');
