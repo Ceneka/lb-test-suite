@@ -137,6 +137,8 @@ const SESSION_COOKIE = 'lb_session';
 export class LbClient {
   readonly baseUrl: string;
   private readonly cookies = new Map<string, string>();
+  /** Runs started by this client whose end was not reported yet. */
+  private readonly runStartedAt = new Map<string, number>();
 
   constructor(baseUrl: string) {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
@@ -345,11 +347,20 @@ export class LbClient {
     if (!res.data?.historyId) {
       throw new Error(`runBackup(${configId}) returned no historyId: ${res.text}`);
     }
+    this.runStartedAt.set(res.data.historyId, Date.now());
     return res.data.historyId;
   }
 
   async getHistory(historyId: string): Promise<HistoryEntry> {
     const res = await this.get<HistoryEntry>(`/api/history/${historyId}`);
+    const started = this.runStartedAt.get(historyId);
+    if (started !== undefined && res.data.status !== 'running') {
+      // Changed files are found by size and whole-second mtime (documented
+      // limit), so an edit made right after a fast run could go unseen. Report
+      // the end of a run in a later second than the one it started in.
+      this.runStartedAt.delete(historyId);
+      await sleep(Math.max(0, (Math.floor(started / 1_000) + 1) * 1_000 - Date.now()));
+    }
     return res.data;
   }
 

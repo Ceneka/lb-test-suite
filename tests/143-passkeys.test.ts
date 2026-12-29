@@ -20,7 +20,7 @@ import {
 import { bearerRequest, uniqueSuffix } from '../src/lib/auth-notify';
 import { LB_PASSWORD, SERVICES } from '../src/lib/env';
 import { LbClient } from '../src/lib/lb';
-import { recreateService, serviceClient } from '../src/lib/recovery';
+import { recreateService, serviceClient, waitFor } from '../src/lib/recovery';
 
 const LOCAL_ORIGIN = 'http://localhost:3000';
 const TEST_TIMEOUT_MS = 300_000;
@@ -87,9 +87,21 @@ describe('143 passkeys', () => {
         });
         const nameInput = page.locator('#passkey-name');
         await nameInput.waitFor({ state: 'visible', timeout: 30_000 });
-        await nameInput.fill(`virtual-key-${id}`);
         const passwordInput = page.locator('#passkey-current-password');
-        await passwordInput.fill(LB_PASSWORD);
+        // Text typed before React hydrates the page is dropped by the next
+        // render, so fill both until they stay.
+        await waitFor(
+          async () => {
+            await nameInput.fill(`virtual-key-${id}`);
+            await passwordInput.fill(LB_PASSWORD);
+            await page.waitForTimeout(100);
+            return (
+              (await nameInput.inputValue()) === `virtual-key-${id}` &&
+              (await passwordInput.inputValue()) === LB_PASSWORD
+            );
+          },
+          { timeoutMs: 30_000, label: 'the passkey form to keep its values' }
+        );
         await page.getByRole('button', { name: 'Register passkey', exact: true }).click();
         await page
           .getByText(`virtual-key-${id}`, { exact: true })
