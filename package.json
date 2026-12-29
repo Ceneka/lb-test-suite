@@ -2,6 +2,7 @@
   "name": "lb-test-suite",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "End-to-end test harness for LazyBackup: builds the app, runs a real Docker environment, and verifies backups/restores against real services.",
   "scripts": {

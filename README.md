@@ -275,10 +275,7 @@ save a screenshot under `.work/artifacts/`.
 | `150`–`155` | data safety | Faults that used to lose data; every file asserts restored bytes. `150`: an emptied source (local, SSH, SSH without rsync, S3, Docker volume, linked-copy parent) fails, alerts once and leaves versions and mirrors alone; `allowEmptySource` by REST and MCP. `151`: folder copies: odd paths in every direction, servers without rsync (excludes, planted symlinks), restores that repair same-size/same-mtime damage, destination inside the source, single-file sources, files deleted during a mirror run, symlinked source and self-named exclude with encryption. `152` (own instance `lb-rel-safety`): SIGKILL during a scheduled and a manual run, failed runs and version slots, versioned → dedup → mirror on one destination, an S3 key that may not delete, file retention, lost chunk packs, root-only `lost+found`, an alert delivered once after an outage (waits for the 5-minute alert check). `153`: Bro Space: friend offline during retention, own folder emptied, re-pairing. `154`: databases: missing SQLite source, cancelled PostgreSQL restores, deduplicated MariaDB with events/triggers/routines, MySQL with GTIDs, partitioned PostgreSQL, SQLite owner/mode over SSH. `155`: S3 folder deletions, unchanged upload whose object is gone, damaged Git mirror cache, backslash names/read-only folders/absolute symlinks, instance restored by hand (paused schedules, `acceptChangedArtifact`; reuses `lb-rel-safety`). Shared helpers in `src/lib/data-safety.ts` |
 | `160`–`162` | edge cases | `160`: backups whose destinations overlap (same bucket through two profiles, one inside another), a source with only skipped symlinks, a timezone change under version retention. `161`: recovery key added or active key rotated between runs, older runs after an unchanged-upload skip or a replaced S3 tree. `162`: restores that meet an unexpected target (PostgreSQL with newer objects, a symlink where a folder was, another Git mirror), large uids, volume excludes, a deleted remote branch, an encrypted deduplicated linked copy after losing its parent |
 
-Group helpers live in `src/lib/<group>.ts` (dedup helpers in `src/lib/dedup.ts`; recovery service lifecycle/API helpers in `src/lib/recovery.ts`). Background research used to write
-the scenarios: `docs/api-contracts.md` (exact payloads, verified against the
-Zod schemas) and `docs/runtime-requirements.md` (runtime tools, guards and the
-scenario catalog with P0/P1/P2 ids).
+Group helpers live in `src/lib/<group>.ts` (dedup helpers in `src/lib/dedup.ts`; recovery service lifecycle/API helpers in `src/lib/recovery.ts`).
 
 ### Known LazyBackup bugs (skipped tests)
 
@@ -367,3 +364,7 @@ removes volumes, so a fresh environment starts from zero.
   avoid tabs/newlines; keep that rule for custom datasets.
 - Run `bunx tsc --noEmit` after editing the helpers; tests are plain Bun
   TypeScript and are not bundled.
+
+## License
+
+[MIT](./LICENSE)

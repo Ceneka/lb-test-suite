@@ -12,3 +12,6 @@ artifacts/
 
 # Local env overrides
 .env.local
+
+# Local research notes (old, not published)
+docs/
