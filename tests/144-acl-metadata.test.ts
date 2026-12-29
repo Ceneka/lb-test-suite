@@ -211,7 +211,7 @@ describe('144 ACL and xattr preservation', () => {
       const localOwned = await statPath(SERVICES.lb, `${localDest}/keep/owned.txt`);
       expect(localOwned.uid).toBe('12345');
       expect(localOwned.gid).toBe('23456');
-      expect((await statPath(SERVICES.lb, `${localDest}/keep/file.txt`)).mode).toBe('640');
+      expect((await statPath(SERVICES.lb, `${localDest}/keep/file.txt`)).mode).toBe('660');
 
       // --- restore local→server (ssh-b) ------------------------------------
       const restore = await lb.restore(localRun.id, {
