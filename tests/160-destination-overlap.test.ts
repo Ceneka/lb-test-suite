@@ -62,11 +62,7 @@ function isRejection(status: number): boolean {
 }
 
 describe('160 destination overlap', () => {
-  // LB-BUG: destinationEndpointKey keys S3 destinations by profile id
-  // (src/lib/backup/destination.ts:217-219), and S3 version retention lists
-  // the whole prefix (src/lib/backup/retention-apply.ts:108), so B's keep=2
-  // deleted A1 (observed: B1/B2 remained, A1 version folder gone).
-  test.skip(
+  test(
     'a) two S3 profiles on the same bucket/prefix: rejected at save or older versions intact',
     async () => {
       const prefix = `overlap-s3-${id}`;
@@ -140,10 +136,7 @@ describe('160 destination overlap', () => {
     TIMEOUT
   );
 
-  // LB-BUG: mirror protection only protects this config's own run names
-  // (src/lib/backup/mirror-protection.ts:105), so deleteExtraneous on <x>
-  // removed another config's <x>/db (observed: pathExists(<x>/db) false after A).
-  test.skip(
+  test(
     'b) a mirror at <x> does not delete another config stored at <x>/db',
     async () => {
       const base = `/backups/overlap-local-${id}`;
@@ -199,11 +192,7 @@ describe('160 destination overlap', () => {
     TIMEOUT
   );
 
-  // LB-BUG: probeLocalSource counts symlinks as files
-  // (src/lib/backup/empty-source-guard.ts:84) while rsync --safe-links skips
-  // the only outside-pointing symlink; the run succeeded and deleted the mirror
-  // entries (observed rsync log: deleting a.txt, nested/b.txt, nested/).
-  test.skip(
+  test(
     'c) only a skipped outside symlink is still an empty source and keeps the mirror',
     async () => {
       const source = `/data/overlap-symlink-${id}`;
@@ -241,10 +230,7 @@ describe('160 destination overlap', () => {
     TIMEOUT
   );
 
-  // LB-BUG: count retention sorts version folder names and ignores timeZone
-  // (src/lib/backup/version-dirs.ts:181-186); moving UTC -> America/Los_Angeles
-  // made v3's name look older than v1/v2 and v4's retention deleted it.
-  test.skip(
+  test(
     'd) moving the timezone west does not prune the previous run under keep=2',
     async () => {
       await resetRelInstance(REL.retention);

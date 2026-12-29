@@ -119,12 +119,7 @@ afterAll(async () => {
 }, TIMEOUT);
 
 describe('161 key and skip cases', () => {
-  // LB-BUG: unchanged-skip reuses the previous S3 object by source hash, slot
-  // and S3 identity only (src/lib/backup/unchanged-skip.ts:106-146) and ignores
-  // the current encryption recipient set. After adding a recovery recipient,
-  // run2 reused run1's ciphertext; decrypting with only the new key failed:
-  // "age: no identity matched any of the recipients".
-  test.skip(
+  test(
     'a) adding a recovery recipient re-uploads and decrypts with only the new key',
     async () => {
       const prefix = `key-skip-${id}`;

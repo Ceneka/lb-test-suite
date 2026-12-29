@@ -276,11 +276,7 @@ INSERT INTO items (id, label) VALUES (4, 'new');`
     TIMEOUT
   );
 
-  // LB-BUG: volume restore extracts with BusyBox tar in alpine
-  // (src/lib/docker/volumes.ts:228; preserveMetadata script at :189). The
-  // archive itself stores 1000660000:1000660000 (GNU tar lists it), but the
-  // restored file/dir came back as uid/gid 10804256 (content/mode fine).
-  test.skip(
+  test(
     'b) Docker volume file with uid/gid 1000660000 restores numerically identical',
     async () => {
       const volume = `lbt-uid-${id}`;
@@ -449,12 +445,7 @@ git push -q origin main feature`
     TIMEOUT
   );
 
-  // LB-BUG: local Git restore does mkdir -p on the target and extracts with
-  // tar -xzf without rejecting or clearing an existing mirror
-  // (src/lib/backup/index.ts:7088-7095). Restoring run2 then run1 returned
-  // success but left run2's loose refs (main 805be, extra, tag v2) over run1's
-  // packed-refs instead of run1's single main ref.
-  test.skip(
+  test(
     'e) Git: restoring run2 then run1 into the same target gives run1 refs or rejects',
     async () => {
       const label = `gitshape-e-${id}`;

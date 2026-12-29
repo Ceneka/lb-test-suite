@@ -287,13 +287,11 @@ behaviour and should be re-enabled once the bug is fixed. B2 (instance
 download), B3 (dot-segment destinations), A1 (superseded artifacts), A5
 (instance passphrase at save), A6 (Postgres in-place restore) and A10 (LAN
 webhook hostnames) are fixed in `feat/0.8-reliability` and their tests are
-enabled again.
+enabled again. B10–B16 (`160`–`162`) were found and fixed after v0.11.0, so those
+seven scenarios fail against v0.11.0 and older.
 
 | Test | Bug |
 |---|---|
-| `160` a, b, c, d | B10, B11, B12, B13 |
-| `161` a | B14 |
-| `162` b, e | B15, B16 |
 | — | B4 (`read_only` `…/test` exception names POST while the route is GET) is asserted as today's behaviour, not skipped |
 
 ## GitHub Actions
