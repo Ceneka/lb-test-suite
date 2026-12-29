@@ -1,9 +1,10 @@
 name: LazyBackup E2E
 
-# Builds LazyBackup (or layers onto a published base image), the real LazyBro
-# client from the fetched checkout, and the Playwright runner, starts the real
-# test environment (two LazyBackup instances, LazyBro, headless Chromium, SSH
-# servers, dind, MinIO, Postgres, MariaDB) and runs every scenario.
+# Builds LazyBackup (or layers onto a published base image) and the real LazyBro
+# client once, then splits the scenarios over parallel shards. Every shard
+# starts its own complete environment (LazyBackup instances, LazyBro, headless
+# Chromium, SSH servers, dind, MinIO, Postgres, MariaDB, MySQL), so no state is
+# shared between them and none of them fills the runner's disk.
 #
 # Triggers:
 #   - manually (Actions → LazyBackup E2E → Run workflow)
@@ -29,7 +30,7 @@ on:
         description: Test a published image instead of building (e.g. ghcr.io/ceneka/lazybackup:latest)
         default: ''
       test_filter:
-        description: Optional `bun test` path filter (e.g. tests/30)
+        description: Run only these scenarios, in one shard (e.g. ./tests/30-path-s3.test.ts)
         default: ''
   workflow_call:
     inputs:
@@ -56,30 +57,32 @@ on:
 
 permissions:
   contents: read
-  checks: write
 
 concurrency:
   group: lb-e2e-${{ inputs.lazybackup_ref || github.event.client_payload.ref || 'main' }}
   cancel-in-progress: true
 
+env:
+  LB_REPO: ${{ inputs.lazybackup_repo || github.event.client_payload.repo || 'Ceneka/lazybackup' }}
+  LB_REF: ${{ inputs.lazybackup_ref || github.event.client_payload.ref || 'main' }}
+  LBT_BASE_IMAGE: ${{ inputs.base_image || github.event.client_payload.base_image || '' }}
+  TEST_FILTER: ${{ inputs.test_filter || github.event.client_payload.test_filter || '' }}
+  # When called from another repo, github.ref belongs to the caller.
+  SUITE_REF: ${{ inputs.suite_ref || github.ref }}
+  LBT_PROJECT: lbt
+
 jobs:
-  e2e:
+  build:
     runs-on: ubuntu-latest
-    timeout-minutes: 75
-    env:
-      LB_REPO: ${{ inputs.lazybackup_repo || github.event.client_payload.repo || 'Ceneka/lazybackup' }}
-      LB_REF: ${{ inputs.lazybackup_ref || github.event.client_payload.ref || 'main' }}
-      LBT_BASE_IMAGE: ${{ inputs.base_image || github.event.client_payload.base_image || '' }}
-      TEST_FILTER: ${{ inputs.test_filter || github.event.client_payload.test_filter || '' }}
-      LBT_PROJECT: lbt
+    timeout-minutes: 30
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
     steps:
-      # When called from another repo, the default checkout would be the
-      # caller; always check out the suite explicitly.
       - name: Check out lb-test-suite
         uses: actions/checkout@v4
         with:
           repository: Ceneka/lb-test-suite
-          ref: ${{ inputs.suite_ref || github.ref }}
+          ref: ${{ env.SUITE_REF }}
 
       - name: Check out LazyBackup ${{ env.LB_REPO }}@${{ env.LB_REF }}
         uses: actions/checkout@v4
@@ -92,54 +95,136 @@ jobs:
         with:
           bun-version: 1.4.4
 
-      - name: Install suite dependencies
-        run: bun install --frozen-lockfile
+      - name: Typecheck the suite
+        run: bun install --frozen-lockfile && bunx tsc --noEmit
 
-      - name: Typecheck
-        run: bunx tsc --noEmit
+      - name: Plan shards
+        id: plan
+        run: |
+          if [ -n "$TEST_FILTER" ]; then
+            echo 'shards=[1]' >> "$GITHUB_OUTPUT"
+          else
+            echo "shards=[$(seq -s, "$SHARDS")]" >> "$GITHUB_OUTPUT"
+            bun scripts/shard.ts --plan "$SHARDS"
+          fi
+        env:
+          SHARDS: 6
 
       - name: Snapshot LazyBackup source
         run: LB_SOURCE="$GITHUB_WORKSPACE/lazybackup-src" bin/lbt fetch
 
       - name: Build images
-        run: bin/lbt build
+        # Each shard builds the Playwright runner itself: it is one pull of the
+        # official image, bigger than everything else together.
+        run: LBT_PLAYWRIGHT_IMAGE=skip bin/lbt build
+
+      - name: Save images
+        run: |
+          docker save lbt-lazybackup:dev lbt-lazybro:dev | zstd -T0 -3 -o images.tar.zst
+          ls -lh images.tar.zst
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lb-e2e-images
+          path: |
+            images.tar.zst
+            .work/lazybackup.rev
+          include-hidden-files: true
+          retention-days: 1
+          compression-level: 0
+
+  shard:
+    name: shard ${{ matrix.shard }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.build.outputs.shards) }}
+    steps:
+      - name: Check out lb-test-suite
+        uses: actions/checkout@v4
+        with:
+          repository: Ceneka/lb-test-suite
+          ref: ${{ env.SUITE_REF }}
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: lb-e2e-images
+
+      - name: Free disk space
+        # Preinstalled SDKs the suite never uses; dind and the databases need room.
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          df -h /
+
+      - name: Load images
+        run: |
+          zstd -dc images.tar.zst | docker load
+          rm images.tar.zst
+          LBT_IMAGE=lbt-lazybackup:dev LBT_LAZYBRO_IMAGE=lbt-lazybro:dev bin/lbt build
 
       - name: Start environment
-        run: bin/lbt up
+        run: bun install --frozen-lockfile && bin/lbt up
 
       - name: Run scenarios
         run: |
           mkdir -p artifacts
-          # Default to ./tests: a bare `bun test` also picks up the unit tests of
-          # the LazyBackup checkout in lazybackup-src/, which has no node_modules.
-          bin/lbt test --reporter=junit --reporter-outfile=artifacts/junit.xml ${TEST_FILTER:-./tests}
+          report=(--reporter=junit --reporter-outfile=artifacts/junit-${{ matrix.shard }}.xml)
+          if [ -n "$TEST_FILTER" ]; then
+            read -ra files <<<"$TEST_FILTER"
+            bin/lbt test "${report[@]}" "${files[@]}"
+          else
+            bin/lbt shard "${{ matrix.shard }}/${{ strategy.job-total }}" "${report[@]}"
+          fi
 
       - name: Collect environment logs
         if: always()
         run: |
           mkdir -p artifacts
+          df -h / > artifacts/disk.txt
           docker compose -f env/compose.yml -p "$LBT_PROJECT" ps -a > artifacts/compose-ps.txt 2>&1 || true
           docker compose -f env/compose.yml -p "$LBT_PROJECT" logs --no-color --timestamps > artifacts/compose.log 2>&1 || true
+          cp -r .work/artifacts artifacts/screenshots 2>/dev/null || true
           cp .work/lazybackup.rev artifacts/ 2>/dev/null || true
 
       - name: Upload artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: lb-e2e-${{ github.run_id }}
+          name: lb-e2e-shard-${{ matrix.shard }}
           path: artifacts/
           retention-days: 14
 
-      - name: Test report
-        if: always()
-        continue-on-error: true
-        uses: mikepenz/action-junit-report@v5
+  # One status to look at (or require), with the totals on the run page.
+  result:
+    name: result
+    needs: [build, shard]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
         with:
-          report_paths: artifacts/junit.xml
-          check_name: LazyBackup E2E
-          fail_on_failure: false
-          require_tests: false
+          repository: Ceneka/lb-test-suite
+          ref: ${{ env.SUITE_REF }}
 
-      - name: Tear down
-        if: always()
-        run: bin/lbt down || true
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: lb-e2e-shard-*
+          path: reports
+
+      - name: Summary
+        run: bun scripts/summary.ts reports >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Every shard passed
+        run: test "${{ needs.build.result }}/${{ needs.shard.result }}" = success/success
