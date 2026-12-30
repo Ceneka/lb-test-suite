@@ -50,10 +50,12 @@ const RESTORE_WAIT_MS = 180_000;
 const DEDUP_LABEL_TEXT =
   'Deduplicate storage ' +
   'Stores only the blocks that changed between runs in .lazybackup-chunks/. ' +
-  'Folder backups become a single .tar.gz archive, not a browsable mirror at the destination.';
+  'You can still open, download and restore single files here with Browse files, ' +
+  'but on the destination disk you will see data blocks, not your folders.';
 const MIRROR_HINT_TEXT =
   'For folders on local or SSH destinations the standard mirror (hard-linked versions) ' +
-  'is usually better: browsable and deduplicated per file.';
+  'is usually better: your folders stay as normal files on the disk, ' +
+  'and unchanged files are stored once.';
 const INSTANCE_DEDUP_HINT = 'Not available for LazyBackup instance backups.';
 
 let lb: LbClient;
