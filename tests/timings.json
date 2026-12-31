@@ -106,5 +106,13 @@
   "152-retention-restart-safety.test.ts": 144,
   "153-bro-safety.test.ts": 24,
   "154-database-safety.test.ts": 45,
-  "155-artifact-recovery-safety.test.ts": 183
+  "155-artifact-recovery-safety.test.ts": 183,
+  "188-a1-bulk.test.ts": 50,
+  "189-a3a-recovery.test.ts": 98,
+  "190-a3b-stored-runs.test.ts": 79,
+  "191-a4-db-restore.test.ts": 30,
+  "192-a5-alerts.test.ts": 19,
+  "193-a7-reset-compose.test.ts": 8,
+  "194-a9-a10-source-lan-rerun.test.ts": 18,
+  "195-a2-stop-containers.test.ts": 388
 }

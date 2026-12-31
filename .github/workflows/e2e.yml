@@ -140,6 +140,7 @@ jobs:
           path: |
             images.tar.zst
             .work/lazybackup.rev
+            .work/lazybackup/docker-compose.yml
           include-hidden-files: true
           retention-days: 1
           compression-level: 0

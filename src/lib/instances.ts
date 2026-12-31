@@ -38,6 +38,8 @@ export const REL = {
   safety: 'lb-rel-safety',
   status: 'lb-status',
   nosocket: 'lb-nosocket',
+  lan: 'lb-lan',
+  reset: 'lb-reset',
 } as const;
 
 export type RelService = (typeof REL)[keyof typeof REL];
@@ -54,6 +56,8 @@ const VOLUME_KEYS: Record<RelService, string> = {
   'lb-rel-safety': 'rel-safety',
   'lb-status': 'rel-status',
   'lb-nosocket': 'rel-nosocket',
+  'lb-lan': 'lb-lan',
+  'lb-reset': 'lb-reset',
 };
 
 const VOLUME_PARTS = ['data', 'backups', 'src'] as const;

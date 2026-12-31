@@ -55,7 +55,7 @@ describe('147 UI flows', () => {
       const context = await browser.newContext();
       const page = await context.newPage();
       page.on('console', (message) => {
-        if (message.type() === 'error') consoleErrors.push(message.text());
+        if (message.type() === 'error') consoleErrors.push(`${message.text()} ${message.location().url}`.trim());
       });
       page.on('pageerror', (error) => pageErrors.push(String(error)));
       page.on('response', (response) => {
