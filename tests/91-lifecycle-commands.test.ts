@@ -13,7 +13,9 @@
  *   `Post-backup command failed (exit 3)` and the run stays `success`;
  * - a failed run (missing source path) writes `$LB_STATUS|$LB_ERROR` and logs
  *   the `On-Failure Commands` section;
- * - an operator cancel does not run on-failure commands at all.
+ * - an operator cancel skips on-failure commands when the run never started
+ *   pre-backup commands (a cancel after pre-backup commands started runs them
+ *   with LB_STATUS=cancelled; scenario 184 covers that).
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { SERVICES, execInService, shQuote } from '../src/lib/env';
@@ -222,7 +224,7 @@ describe('91 post-backup and on-failure commands', () => {
   );
 
   test(
-    'an operator cancel skips on-failure commands',
+    'an operator cancel without pre-backup commands skips on-failure commands',
     async () => {
       const id = uniqueSuffix();
       const source = `/data/lc-cancel-src-${id}`;
@@ -257,7 +259,8 @@ describe('91 post-backup and on-failure commands', () => {
       expect(run.status).toBe('failed');
       expect(run.errorMessage).toBe('Cancelled by user');
 
-      // The deliberate stop must not look like a failure to external hooks.
+      // The deliberate stop must not look like a failure to external hooks
+      // when no pre-backup commands had started.
       expect(await pathExists(SERVICES.lb, marker)).toBe(false);
       const log = run.logOutput ?? '';
       expect(log).not.toContain('========== On-Failure Commands ==========');

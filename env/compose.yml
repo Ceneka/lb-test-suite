@@ -246,6 +246,39 @@ services:
       - rel-safety-data:/app/data
       - rel-safety-backups:/backups
       - rel-safety-src:/data
+  # Dedicated clean instance for Status checks (186). Only this scenario's
+  # backups exist there, so the global checks can be asserted exactly.
+  lb-status:
+    <<: *lb-service
+    profiles: ["reliability"]
+    networks:
+      - default
+      - frontend
+    volumes:
+      - rel-status-data:/app/data
+      - rel-status-backups:/backups
+      - rel-status-src:/data
+  # Same image without DOCKER_HOST and without a mounted Docker socket (187):
+  # the local Docker error must explain how to mount /var/run/docker.sock.
+  lb-nosocket:
+    <<: *lb-service
+    profiles: ["reliability"]
+    environment:
+      DATABASE_URL: file:/app/data/data.db
+      HOSTNAME: "0.0.0.0"
+      BACKUP_STORAGE_PATH: /backups
+      ALLOW_ARBITRARY_LOCAL_PATHS: "true"
+      ALLOW_PRIVATE_S3_ENDPOINTS: "true"
+      ALLOW_PRIVATE_PEER_URLS: "true"
+      ALLOW_LAN_WEBHOOKS: "true"
+      DISABLE_UPDATE_CHECK: "true"
+    networks:
+      - default
+      - frontend
+    volumes:
+      - rel-nosocket-data:/app/data
+      - rel-nosocket-backups:/backups
+      - rel-nosocket-src:/data
 
   # ---- Real LazyBro client ---------------------------------------------------
   # Outbound-only agent from LazyBro's `bro/` source, built by scripts/build.sh
@@ -617,3 +650,9 @@ volumes:
   rel-safety-data:
   rel-safety-backups:
   rel-safety-src:
+  rel-status-data:
+  rel-status-backups:
+  rel-status-src:
+  rel-nosocket-data:
+  rel-nosocket-backups:
+  rel-nosocket-src:

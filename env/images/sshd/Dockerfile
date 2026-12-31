@@ -18,6 +18,7 @@ RUN apk add --no-cache \
       tar \
       gzip \
       sqlite \
+      python3 \
       postgresql-client \
       mariadb-client \
       git \
