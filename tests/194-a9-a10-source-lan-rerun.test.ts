@@ -11,6 +11,7 @@ import {
   LB_BROWSER_URL,
   loginThroughUiAt,
   normalizeText,
+  saveFailureScreenshot,
   withLoggedInPage,
   type TestBrowser,
 } from '../src/lib/browser';
@@ -245,15 +246,30 @@ describe('194 source switch leftovers, S3 LAN opt-in and Run again (A9/A10)', ()
         await page.goto(`${lanBase}/s3-profiles/new`, { waitUntil: 'domcontentloaded' });
         await page.locator('#s3-name').waitFor({ state: 'visible', timeout: 30_000 });
         const fill = async (endpoint: string) => {
-          await page.locator('#s3-name').fill(`a9-ui-${id}`);
-          await page.locator('#s3-endpoint').fill(endpoint);
-          await page.locator('#s3-bucket').fill(profile.bucket);
-          await page.locator('#s3-access').fill(profile.accessKeyId);
-          await page.locator('#s3-secret').fill(profile.secretAccessKey);
+          const values: Array<[string, string]> = [
+            ['#s3-name', `a9-ui-${id}`],
+            ['#s3-endpoint', endpoint],
+            ['#s3-bucket', profile.bucket],
+            ['#s3-access', profile.accessKeyId],
+            ['#s3-secret', profile.secretAccessKey],
+          ];
           const checkbox = page
             .locator('label', { hasText: 'This storage is on my local network' })
             .locator('input[type="checkbox"]');
-          await checkbox.check();
+          // Text typed before React hydrates the page is dropped by the next
+          // render, so fill the form until it stays.
+          await waitFor(
+            async () => {
+              for (const [selector, value] of values) await page.locator(selector).fill(value);
+              await checkbox.setChecked(true, { timeout: 2_000 }).catch(() => undefined);
+              await page.waitForTimeout(100);
+              for (const [selector, value] of values) {
+                if ((await page.locator(selector).inputValue()) !== value) return false;
+              }
+              return checkbox.isChecked();
+            },
+            { timeoutMs: 30_000, label: 'the S3 form to keep its values' }
+          );
         };
         await fill(MINIO.endpoint);
         await page.getByRole('button', { name: 'Add profile', exact: true }).click();
@@ -277,7 +293,7 @@ describe('194 source switch leftovers, S3 LAN opt-in and Run again (A9/A10)', ()
         const errorText = normalizeText(await page.getByRole('alert').first().innerText());
         expect(errorText.toLowerCase()).toContain('loopback');
       } catch (error) {
-        await page.screenshot({ path: `/tmp/opencode/a9-lan-ui-${Date.now()}.png` }).catch(() => undefined);
+        await saveFailureScreenshot(page, 'a9-lan-ui').catch(() => undefined);
         throw error;
       } finally {
         await context.close().catch(() => undefined);

@@ -22,6 +22,7 @@ import { uniqueSuffix } from '../src/lib/auth-notify';
 import {
   connectBrowser,
   normalizeText,
+  saveFailureScreenshot,
   type TestBrowser,
 } from '../src/lib/browser';
 import {
@@ -484,7 +485,7 @@ stat -c '%s' ${shQuote(`${bigArchivePath}/${bigArchiveName}`)}
     expect(staged.staged?.source).toBe('upload');
     expect(staged.staged?.objectKey).toBe(bigArchiveName);
   } catch (error) {
-    await page.screenshot({ path: `/tmp/opencode/a3a-upload-failure-${Date.now()}.png` }).catch(() => undefined);
+    await saveFailureScreenshot(page, 'a3a-upload').catch(() => undefined);
     throw error;
   } finally {
     await context.close().catch(() => undefined);
