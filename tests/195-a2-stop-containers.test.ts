@@ -68,6 +68,7 @@ let destKeyId = '';
 let settingsSnapshot: Awaited<ReturnType<typeof snapshotSettings>> = {};
 const configIds: string[] = [];
 const sshDirs: string[] = [];
+const sshHostDirs: string[] = [];
 const hostFiles: string[] = [];
 const appContainers: string[] = [];
 const dindVolumes: string[] = [];
@@ -149,6 +150,39 @@ function backupBody(options: {
       : {}),
     ...(options.runTimeoutMinutes !== undefined
       ? { runTimeoutMinutes: options.runTimeoutMinutes }
+      : {}),
+  };
+}
+
+function pathBackupBody(options: {
+  label: string;
+  sourcePath: string;
+  container: string;
+  destinationDir?: string;
+  destinationLocalPath?: string;
+  bandwidthLimitKbps?: number;
+}): Record<string, unknown> {
+  if (options.destinationDir) sshDirs.push(options.destinationDir);
+  return {
+    name: `a2-path-${options.label}-${id}`,
+    sourceKind: 'server',
+    serverId: sourceServerId,
+    sourceType: 'path',
+    sourcePath: options.sourcePath,
+    stopContainers: [options.container],
+    stopVolumeContainers: false,
+    destinationKind: options.destinationLocalPath ? 'local' : 'server',
+    destinationServerId: options.destinationLocalPath ? null : destServerId,
+    destinationPath: options.destinationLocalPath ?? options.destinationDir,
+    schedule: '0 3 * * *',
+    enabled: false,
+    enableEncryption: false,
+    enableDedup: false,
+    deleteExtraneous: false,
+    enableVersioning: false,
+    enableFileRetention: false,
+    ...(options.bandwidthLimitKbps !== undefined
+      ? { bandwidthLimitKbps: options.bandwidthLimitKbps }
       : {}),
   };
 }
@@ -315,6 +349,9 @@ afterAll(async () => {
   for (const dir of sshDirs) {
     await execInService(SERVICES.sshA, `rm -rf ${shQuote(dir)}`, { allowFailure: true }).catch(() => undefined);
   }
+  for (const dir of sshHostDirs) {
+    await execInService(SERVICES.sshDocker, `rm -rf ${shQuote(dir)}`, { allowFailure: true }).catch(() => undefined);
+  }
   for (const file of hostFiles) {
     await execInService(SERVICES.lb, `rm -f ${shQuote(file)}`, { allowFailure: true }).catch(() => undefined);
   }
@@ -359,6 +396,102 @@ describe('195 stop containers during backups (A2)', () => {
       compareManifests(before, await dockerVolumeManifest(restored), 'restored volume');
     },
     TIMEOUT
+  );
+
+  test(
+    'path backup on the SSH Docker host stops its configured container, restarts it and copies the files',
+    async () => {
+      const volume = `lbt-a2-pathvol-${id}`;
+      const app = `lbt-a2-pathapp-${id}`;
+      await makeApp({ volume, container: app });
+      const pathDir = `/data/a2-path-${id}`;
+      sshHostDirs.push(pathDir);
+      await execInService(
+        SERVICES.sshDocker,
+        `mkdir -p ${shQuote(pathDir)} && printf 'hello a2 path\\n' > ${shQuote(
+          `${pathDir}/note.txt`
+        )} && head -c 393216 /dev/urandom > ${shQuote(`${pathDir}/random.bin`)}`
+      );
+      const sourceHash = (
+        await execInService(
+          SERVICES.sshDocker,
+          `sha256sum ${shQuote(`${pathDir}/random.bin`)} | cut -d' ' -f1`
+        )
+      ).stdout.trim();
+      expect(sourceHash).toMatch(/^[0-9a-f]{64}$/);
+
+      const destinationDir = `/data/a2-dst-path-${id}`;
+      const config = await lb.createBackup(
+        pathBackupBody({
+          label: 'success',
+          sourcePath: pathDir,
+          container: app,
+          destinationDir,
+          bandwidthLimitKbps: 48,
+        })
+      );
+      configIds.push(config.id);
+      const historyId = await lb.runBackup(config.id);
+      const { entry, sawStopped } = await observeRun(historyId, app, 120_000);
+      expect(entry.status).toBe('success');
+      expect(sawStopped, 'container must be stopped while the path is copied').toBe(true);
+      expect(await containerRunning(app), 'container must be started again').toBe(true);
+      const log = entry.logOutput ?? '';
+      expect(log).toContain(`Stopping container ${app}`);
+      expect(log).toContain(`Stopped container ${app}`);
+      expect(log).toContain(`Started container ${app}`);
+
+      const destHash = (
+        await execInService(
+          SERVICES.sshA,
+          `sha256sum ${shQuote(`${destinationDir}/random.bin`)} | cut -d' ' -f1`
+        )
+      ).stdout.trim();
+      expect(destHash).toBe(sourceHash);
+      expect(
+        (await execInService(SERVICES.sshA, `cat ${shQuote(`${destinationDir}/note.txt`)}`)).stdout
+      ).toBe('hello a2 path\n');
+    },
+    TIMEOUT
+  );
+
+  test(
+    'failed path backup on the SSH Docker host still starts its configured container again',
+    async () => {
+      const volume = `lbt-a2-pathfailvol-${id}`;
+      const app = `lbt-a2-pathfailapp-${id}`;
+      await makeApp({ volume, container: app });
+      const pathDir = `/data/a2-pathfail-${id}`;
+      sshHostDirs.push(pathDir);
+      await execInService(
+        SERVICES.sshDocker,
+        `mkdir -p ${shQuote(pathDir)} && printf 'data\\n' > ${shQuote(`${pathDir}/file.txt`)}`
+      );
+      const blocker = `/backups/a2-path-blocker-${id}`;
+      hostFiles.push(blocker);
+      await writeTextFile(SERVICES.lb, blocker, 'not a directory\n');
+
+      const config = await lb.createBackup(
+        pathBackupBody({
+          label: 'fail-dest',
+          sourcePath: pathDir,
+          container: app,
+          destinationLocalPath: `${blocker}/sub`,
+        })
+      );
+      configIds.push(config.id);
+      const failed = await waitForRunTerminal(lb, await lb.runBackup(config.id), {
+        timeoutMs: 120_000,
+      });
+      expect(failed.status).toBe('failed');
+      const log = failed.logOutput ?? '';
+      expect(log).toContain(`Stopped container ${app}`);
+      expect(log).toContain(`Started container ${app}`);
+      expect(await containerRunning(app), 'failed path run must still start the container').toBe(
+        true
+      );
+    },
+    180_000
   );
 
   test(

@@ -25,6 +25,7 @@ import {
   mariadbSeedSql,
   postgresSeedSql,
   removeDockerContainer,
+  startDindPostgres,
 } from '../src/lib/docker-db';
 import {
   MARIADB,
@@ -40,10 +41,12 @@ const LB = SERVICES.lb;
 const TIMEOUT = 420_000;
 const TARGET_USER = 'a4user';
 const TARGET_PASSWORD = 'A4-secret-pass-123';
+const PG_NET_PORT = 19461;
 
 let lb: LbClient;
 let id = '';
 let pgTarget = '';
+let pgNetTarget = '';
 let mariaTarget = '';
 const configIds: string[] = [];
 const cleanupLocalDirs: string[] = [];
@@ -67,6 +70,10 @@ async function pgTargetSql(database: string, sql: string): Promise<string> {
     )} psql -X -q -tA -v ON_ERROR_STOP=1 -U ${shQuote(TARGET_USER)} -d ${shQuote(database)}`
   );
   return res.stdout.trim();
+}
+
+async function pgNetSql(database: string, sql: string): Promise<string> {
+  return dindPsql(pgNetTarget, database, sql, { user: TARGET_USER, tuples: true });
 }
 
 async function mariaTargetExec(sql: string, user = TARGET_USER, password = TARGET_PASSWORD): Promise<string> {
@@ -162,7 +169,19 @@ beforeAll(async () => {
   id = idSuffix();
 
   pgTarget = `lbt-a4-pg-${id}`;
+  pgNetTarget = `lbt-a4-pgnet-${id}`;
   mariaTarget = `lbt-a4-mar-${id}`;
+
+  // A second PostgreSQL published on the dind network, reached by the
+  // LazyBackup host as dind:<port> with password authentication (the native
+  // host/port restore target, not docker exec into a container).
+  await startDindPostgres({
+    name: pgNetTarget,
+    user: TARGET_USER,
+    password: TARGET_PASSWORD,
+    database: 'postgres',
+    port: PG_NET_PORT,
+  });
 
   // Throwaway target containers inside dind, no published ports: the restore
   // uses the docker client mode (docker exec into the target container).
@@ -221,6 +240,7 @@ afterAll(async () => {
     await mariadbDropDatabase(database).catch(() => undefined);
   }
   if (pgTarget) await removeDockerContainer(pgTarget).catch(() => undefined);
+  if (pgNetTarget) await removeDockerContainer(pgNetTarget).catch(() => undefined);
   if (mariaTarget) await removeDockerContainer(mariaTarget).catch(() => undefined);
   for (const dir of cleanupLocalDirs) {
     await execInService(LB, `rm -rf ${shQuote(dir)}`, { allowFailure: true }).catch(
@@ -295,6 +315,101 @@ describe('191 database restore on another server (A4)', () => {
       }
       const history = await lb.getHistory(run.id);
       expect(history.logOutput ?? '').not.toContain(TARGET_PASSWORD);
+    },
+    TIMEOUT
+  );
+
+  test(
+    'PostgreSQL over the network (native host/port): new login, missing database created, content matches, missing login changes nothing',
+    async () => {
+      const sourceDb = `a4net${id}`;
+      const targetDb = `a4netnew${id}`;
+      const ghostDb = `a4netghost${id}`;
+      const destination = `/backups/a4-pgnet-${id}`;
+      cleanupLocalDirs.push(destination);
+      await pgSourceSql('postgres', `CREATE DATABASE "${sourceDb}" OWNER ${POSTGRES.user};`);
+      pgSourceDbs.push(sourceDb);
+      await pgSourceSql(sourceDb, postgresSeedSql(25));
+      const expected = await pgSourceSql(sourceDb, POSTGRES_CHECKSUM_SQL);
+      expect(expected).toMatch(/^[0-9a-f]{32}$/);
+
+      const config = await lb.createBackup(postgresConfig(sourceDb, destination));
+      configIds.push(config.id);
+      const run = await lb.runBackupToCompletion(config.id, { timeoutMs: RUN_TIMEOUT_MS });
+      expect(run.status).toBe('success');
+
+      // Target database is missing before the restore; pg_hba requires the
+      // password for connections coming from outside the container.
+      expect(
+        await pgNetSql('postgres', `SELECT count(*) FROM pg_database WHERE datname = '${targetDb}';`)
+      ).toBe('0');
+
+      // Native client, host + port only (no docker exec): this is the direct
+      // connection that used to fail with fe_sendauth: no password supplied
+      // while creating the missing database through the maintenance database.
+      const res = await restoreRequest(run.id, {
+        databaseName: targetDb,
+        createDatabase: true,
+        databaseTarget: {
+          host: SERVICES.dind,
+          port: PG_NET_PORT,
+          user: TARGET_USER,
+          password: TARGET_PASSWORD,
+        },
+      });
+      expect(res.status, res.text.slice(0, 1500)).toBe(200);
+      expect(res.data.success).toBe(true);
+      const log = String(res.data.log ?? '');
+      expect(log).toContain('Created database');
+      expect(log).toContain(targetDb);
+      expect(log).toContain('Restore completed successfully.');
+      expect(res.text).not.toContain(TARGET_PASSWORD);
+      expect(log).not.toContain(TARGET_PASSWORD);
+
+      expect(
+        await pgNetSql('postgres', `SELECT count(*) FROM pg_database WHERE datname = '${targetDb}';`)
+      ).toBe('1');
+      const actual = await pgNetSql(targetDb, POSTGRES_CHECKSUM_SQL);
+      expect(actual).toBe(expected);
+      expect(await pgNetSql(targetDb, 'SELECT count(*) FROM items;')).toBe('25');
+
+      const restoreId = String(res.data.restoreId ?? '');
+      if (restoreId) {
+        const detail = await lb.get<{ target?: Record<string, unknown>; logOutput?: string }>(
+          `/api/restores/${restoreId}`
+        );
+        expect(detail.text).not.toContain(TARGET_PASSWORD);
+        expect(detail.data.target?.databaseHost).toBe(SERVICES.dind);
+        expect(detail.data.target?.databaseUser).toBe(TARGET_USER);
+        expect(detail.data.target?.databasePort).toBe(PG_NET_PORT);
+        expect(detail.data.target?.database).toBe(targetDb);
+      }
+
+      // Missing role over the same direct connection. With password
+      // authentication PostgreSQL does not reveal that the role is missing, so
+      // the error points at the login: nothing is created and the secret is
+      // never echoed.
+      const ghostUser = `ghost_a4net_${id}`;
+      const missingRole = await restoreRequest(run.id, {
+        databaseName: ghostDb,
+        createDatabase: true,
+        databaseTarget: {
+          host: SERVICES.dind,
+          port: PG_NET_PORT,
+          user: ghostUser,
+          password: 'whatever-secret',
+        },
+      });
+      expect(missingRole.status).toBeGreaterThanOrEqual(400);
+      const missingError = (missingRole.data as { error?: string }).error ?? missingRole.text;
+      const detailText = `${missingError}\n${await latestRestoreLog(config.id)}`;
+      expect(detailText).toContain(`password authentication failed for user "${ghostUser}"`);
+      expect(detailText).toContain('Nothing was changed');
+      expect(detailText).toContain('the user name and password');
+      expect(detailText).not.toContain('whatever-secret');
+      expect(
+        await pgNetSql('postgres', `SELECT count(*) FROM pg_database WHERE datname = '${ghostDb}';`)
+      ).toBe('0');
     },
     TIMEOUT
   );
