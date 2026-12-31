@@ -279,6 +279,38 @@ services:
       - rel-nosocket-data:/app/data
       - rel-nosocket-backups:/backups
       - rel-nosocket-src:/data
+  # Dedicated instance WITHOUT ALLOW_PRIVATE_S3_ENDPOINTS (193/194): the
+  # per-profile "This storage is on my local network" checkbox must be the only
+  # way to reach a private S3 endpoint there.
+  lb-lan:
+    <<: *lb-service
+    profiles: ["reliability"]
+    environment:
+      DATABASE_URL: file:/app/data/data.db
+      HOSTNAME: "0.0.0.0"
+      BACKUP_STORAGE_PATH: /backups
+      ALLOW_ARBITRARY_LOCAL_PATHS: "true"
+      ALLOW_PRIVATE_PEER_URLS: "true"
+      ALLOW_LAN_WEBHOOKS: "true"
+      DISABLE_UPDATE_CHECK: "true"
+    networks:
+      - default
+      - frontend
+    volumes:
+      - lb-lan-data:/app/data
+      - lb-lan-backups:/backups
+      - lb-lan-src:/data
+  # Dedicated instance for the lost-password reset script scenario (193).
+  lb-reset:
+    <<: *lb-service
+    profiles: ["reliability"]
+    networks:
+      - default
+      - frontend
+    volumes:
+      - lb-reset-data:/app/data
+      - lb-reset-backups:/backups
+      - lb-reset-src:/data
 
   # ---- Real LazyBro client ---------------------------------------------------
   # Outbound-only agent from LazyBro's `bro/` source, built by scripts/build.sh
@@ -499,6 +531,7 @@ services:
         fs.mkdirSync(dir, { recursive: true });
         fs.writeFileSync(dir + '/requests.jsonl', '');
         let seq = 0;
+        const flakyCounts = new Map();
         Bun.serve({
           port: 8080,
           hostname: '0.0.0.0',
@@ -515,6 +548,17 @@ services:
               body,
             };
             fs.appendFileSync(dir + '/requests.jsonl', JSON.stringify(record) + '\n');
+            if (url.pathname.startsWith('/flaky/')) {
+              const count = (flakyCounts.get(url.pathname) ?? 0) + 1;
+              flakyCounts.set(url.pathname, count);
+              return new Response(count === 1 ? 'fail' : 'ok', { status: count === 1 ? 500 : 200 });
+            }
+            const slow = /^\/slow\/(\d+)(?:\/|$)/.exec(url.pathname);
+            if (slow) {
+              const ms = Math.min(Number(slow[1]), 60000);
+              await new Promise((resolve) => setTimeout(resolve, ms));
+              return new Response('slow fail', { status: 500 });
+            }
             return new Response('ok');
           },
         });
@@ -525,6 +569,25 @@ services:
       interval: 3s
       timeout: 3s
       start_period: 3s
+      retries: 30
+
+  # ---- Tiny SMTP sink for email alert tests --------------------------------
+  # Same image as lb; accepts AUTH without checking it and appends every
+  # received message as a JSON line to /tmp/smtp/messages.jsonl. HTTP /health
+  # on 8081 is only for the compose healthcheck.
+  smtp:
+    image: ${LBT_IMAGE:-lbt-lazybackup:dev}
+    restart: "no"
+    entrypoint:
+      - /usr/local/bin/bun
+      - /smtp-sink.js
+    volumes:
+      - ./smtp-sink.js:/smtp-sink.js:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8081/health || exit 1"]
+      interval: 2s
+      timeout: 3s
+      start_period: 2s
       retries: 30
 
   # ---- Databases ------------------------------------------------------------
@@ -656,3 +719,9 @@ volumes:
   rel-nosocket-data:
   rel-nosocket-backups:
   rel-nosocket-src:
+  lb-lan-data:
+  lb-lan-backups:
+  lb-lan-src:
+  lb-reset-data:
+  lb-reset-backups:
+  lb-reset-src:

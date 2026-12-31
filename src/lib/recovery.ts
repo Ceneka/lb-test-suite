@@ -134,13 +134,17 @@ export type RecoveryCandidate = {
 
 export type RecoveryFetchJob = {
   id: string;
-  peerId: string;
+  source?: 'friend' | 's3' | 'ssh' | 'upload';
+  peerId: string | null;
   objectKey: string;
-  status: 'requesting' | 'waiting' | 'ready' | 'failed';
+  status: 'requesting' | 'waiting' | 'downloading' | 'ready' | 'failed';
   recallId: string | null;
   error: string | null;
   localPath: string | null;
   sizeBytes: number | null;
+  totalBytes?: number | null;
+  bytesDownloaded?: number;
+  encrypted?: boolean;
   startedAt: string;
   updatedAt: string;
   friendStatus: string | null;
@@ -158,7 +162,7 @@ export type RecoveryState = {
   } | null;
   candidates: RecoveryCandidate[];
   fetchJob: RecoveryFetchJob | null;
-  staged: { stagedAt: string; fromPeerId: string; objectKey: string } | null;
+  staged: { stagedAt: string; fromPeerId: string; objectKey: string; source?: 'peer' | 'upload' | 's3' | 'ssh' } | null;
 };
 
 export async function getRecoveryState(client: LbClient): Promise<RecoveryState> {
