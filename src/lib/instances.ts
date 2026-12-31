@@ -36,6 +36,8 @@ export const REL = {
   sched: 'lb-rel-sched',
   retention: 'lb-rel-retention',
   safety: 'lb-rel-safety',
+  status: 'lb-status',
+  nosocket: 'lb-nosocket',
 } as const;
 
 export type RelService = (typeof REL)[keyof typeof REL];
@@ -50,6 +52,8 @@ const VOLUME_KEYS: Record<RelService, string> = {
   'lb-rel-sched': 'rel-sched',
   'lb-rel-retention': 'rel-retention',
   'lb-rel-safety': 'rel-safety',
+  'lb-status': 'rel-status',
+  'lb-nosocket': 'rel-nosocket',
 };
 
 const VOLUME_PARTS = ['data', 'backups', 'src'] as const;
