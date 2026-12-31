@@ -335,8 +335,16 @@ export class LbClient {
 
   // ---- backups ---------------------------------------------------------------
 
+  /**
+   * Scenarios state versioning themselves: the app's default for new backups is
+   * on, while most scenarios assert fixed artifact paths. Post to
+   * `/api/backups` directly to test the app's own default (scenario 180).
+   */
   async createBackup<T = Record<string, unknown>>(input: Record<string, unknown>): Promise<T & { id: string }> {
-    const res = await this.post<T & { id: string }>('/api/backups', input);
+    const res = await this.post<T & { id: string }>('/api/backups', {
+      enableVersioning: false,
+      ...input,
+    });
     return res.data;
   }
 
